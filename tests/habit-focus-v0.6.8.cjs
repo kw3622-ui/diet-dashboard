@@ -19,7 +19,8 @@ const card = grab('    function TodayRoutineCard(', '    function HomeRoutineStr
   pass('unchecking from the finished list scrolls to the row and flashes it');
 }
 {
-  assert.ok(card.includes('{open.map(r => focusWrap(r, <RoutineRow') && card.includes('{comeback.map(r => focusWrap(r, <RoutineRow'), 'both lists can be focused');
+  // v0.6.9부터 구분선 때문에 (r, i)
+  for (const list of ['open', 'comeback']) assert.ok(['r', '(r, i)'].some(a => card.includes(`{${list}.map(${a} => focusWrap(r, <RoutineRow`)), 'both lists can be focused');
   const hooks = card.slice(0, card.indexOf('      return ('));
   assert.ok(!/\bif \([^)]*\) \{[^}]*use(State|Effect|Ref)\(/.test(hooks), 'hooks not inside if');
   assert.ok(html.includes('@keyframes rtFocus') && html.includes('prefers-reduced-motion: reduce) { .rt-focus'), 'animation css');
