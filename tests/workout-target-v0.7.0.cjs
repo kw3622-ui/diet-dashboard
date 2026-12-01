@@ -25,7 +25,7 @@ const prog = (logs) => plain(ctx.progressSets(ctx.exerciseSetHistory(logs, index
   assert.equal(prog([log([T(60, 10), T(60, 10)])]).change, 'up', 'all targets met');
   const miss = prog([log([T(60, 10), T(60, 7, 60, 10)])]);
   assert.equal(miss.change, 'hold');
-  assert.match(miss.reason, /목표를 못 채운/);
+  assert.match(miss.reason, /목표를 못 채운|7회까지 해서/); // v0.7.1부터 이유 문장이 다름
   assert.deepEqual(miss.sets.map(s => [s.weight, s.reps]), [[60, 10], [60, 10]], 'the goal does not shrink to 7');
   assert.ok(miss.sets.every(s => !('target' in s)));
   assert.equal(prog([log([T(60, 10), T(50, 10, 60, 10)])]).change, 'hold', 'lighter than planned is a miss');

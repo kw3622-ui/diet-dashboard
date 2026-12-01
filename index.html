@@ -406,7 +406,7 @@
           const list = history.get(entry.key) || [];
           list.push({
             date, time: String(log?.log_time || ''), location,
-            sets: item.sets.map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, ...(s.target ? { target: s.target } : {}) })),
+            sets: item.sets.map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, ...(s.target ? { target: s.target } : {}), ...(s.plan ? { plan: s.plan } : {}) })),
             // ★ v0.5.5 무게 올리기 판단용: 탭 기록인지, 평가, 실패 세트, 계획 세트 수
             coach: log?.exercise_meta?.detailSource === 'coach', rating: log?.exercise_meta?.session?.rating || null,
             failed: item.sets.some(s => s.failed || setMissedTarget(s)), missed: item.sets.some(setMissedTarget), plannedSets: Number.isInteger(item.plannedSets) ? item.plannedSets : null,
@@ -439,12 +439,28 @@
     const emptySet = () => ({ weight: null, reps: null, seconds: null, done: false, failed: false });
     // ★ v0.7.0 세트 목표: 시작할 때의 값을 기억해 두고, 실제로 한 값이 모자라면 다음에 무게를 올리지 않는다(실패 버튼 대신).
     const setTargetOf = (st) => [st?.weight, st?.reps, st?.seconds].some(v => v != null) ? { weight: st.weight ?? null, reps: st.reps ?? null, seconds: st.seconds ?? null } : null;
-    const setMissedTarget = (st) => !!st?.target && ['weight', 'reps', 'seconds'].some(k => st.target[k] != null && st[k] != null && Number(st[k]) < Number(st.target[k]));
+    // ★ v0.7.1 target은 처음 채워 준 값, plan은 ✓를 누를 때의 값. 화면에는 보이지 않고 다음 무게를 정할 때만 쓴다.
+    const REST_EDIT_HOLD_MS = 5000;
+    const setBelow = (st, base) => !!base && ['weight', 'reps', 'seconds'].some(k => base[k] != null && st[k] != null && Number(st[k]) < Number(base[k]));
+    const setMissedTarget = (st) => setBelow(st, st?.target) || setBelow(st, st?.plan);
+    // 다음 운동 때 종목 아래에 보여 줄 이유
+    const missedSetReason = (sets) => {
+      const st = (sets || []).find(setMissedTarget);
+      if (!st) return '지난번 그대로';
+      const base = st.target || st.plan;
+      if (base.weight != null && st.weight != null && Number(st.weight) < Number(base.weight)) return `지난번 ${st.weight}kg으로 낮춰서 무게 유지`;
+      if (base.weight != null && st.weight != null && Number(st.weight) > Number(base.weight)) return '지난번 무게를 올려서 이번에는 유지';
+      return `지난번 ${st.seconds != null ? st.seconds + '초' : st.reps + '회'}까지 해서 ${st.weight != null ? '무게 ' : ''}유지`;
+    };
+    // 무게 +− 한 번: 덤벨은 1kg, 나머지는 2.5kg
+    const weightEditStep = (item) => item?.equipment === 'dumbbell' ? 1 : WEIGHT_STEP;
     // 다음에 미리 채울 값: 무게는 실제로 한 값, 횟수·초는 모자랐으면 목표로 되돌린다(목표가 저절로 낮아지지 않게).
     const nextGoalSet = (st) => {
-      const { target, ...rest } = st;
-      if (!target) return rest;
-      const up = (k) => target[k] != null && rest[k] != null ? Math.max(Number(rest[k]), Number(target[k])) : rest[k];
+      // ★ v0.7.1 ✓ 전에 바꾼 값(plan)은 그대로 채우고, ✓ 뒤에 줄인 횟수·초는 plan으로 되돌린다. v0.7.0 기록은 target으로.
+      const { target, plan, ...rest } = st;
+      const base = plan || target;
+      if (!base || (!plan && target.weight != null && Number(rest.weight) > Number(target.weight))) return rest;
+      const up = (k) => base[k] != null && rest[k] != null ? Math.max(Number(rest[k]), Number(base[k])) : rest[k];
       return { ...rest, reps: up('reps'), seconds: up('seconds') };
     };
     // 세트를 체크(✓)할 때: 처음 하는 종목이면 남은 세트의 목표를 정하고, 무게를 낮췄으면 원래 같은 무게였던 남은 세트도 낮춘다.
@@ -455,7 +471,7 @@
       const undo = [];
       const sets = item.sets.map((x, j) => {
         const { auto, ...base } = x;
-        if (j === setIdx) return { ...base, done: true };
+        if (j === setIdx) return { ...base, done: true, plan: setTargetOf(base) };
         if (j < setIdx || base.done) return base;
         if (auto && !base.target && setTargetOf(base)) return { ...base, target: setTargetOf(base) };
         if (lowered && base.weight != null && base.target?.weight === st.target.weight && Number(base.weight) > Number(st.weight)
@@ -548,6 +564,32 @@
       if (s.weight == null && s.reps == null) return '';
       return `${s.weight ?? 0}kg×${s.reps ?? 0}`;
     };
+    // ★ v0.7.1 지난번 값을 짧게: 60kg×10·10·8 / 무게가 다르면 60kg×10 · 55kg×8·8
+    const formatLastSets = (input, sets) => {
+      const list = (sets || []).filter(x => input === 'hold' ? x.seconds != null : x.reps != null);
+      if (!list.length) return '';
+      if (input === 'hold') return list.map(x => x.seconds).join('·') + '초';
+      const groups = [];
+      list.forEach(x => {
+        const w = Number(x.weight) || 0; const g = groups[groups.length - 1];
+        if (g && g.weight === w) g.reps.push(x.reps); else groups.push({ weight: w, reps: [x.reps] });
+      });
+      return groups.map(g => g.weight || input === 'weight' ? `${g.weight}kg×${g.reps.join('·')}` : `${g.reps.join('·')}회`).join(' · ');
+    };
+    // 2주 넘게 안 한 종목만 "3주 전"
+    const lastWeeksAgo = (lastDate, date) => {
+      const days = Math.round((Date.parse(date + 'T00:00:00') - Date.parse(lastDate + 'T00:00:00')) / 86400000);
+      return days >= 14 ? `${Math.floor(days / 7)}주 전 ` : '지난번 ';
+    };
+    // 추천 이유를 짧게(전체는 지난번 줄을 누르면 보인다)
+    const shortReason = (item) => {
+      const reason = String(item?.reason || '');
+      if (!reason) return '';
+      if (item.change === 'up') return `↑ ${(reason.match(/\+[\d.]+(kg|회|초)/) || ['올림'])[0]}`;
+      if (item.change === 'down') return '↓ 약 10% 낮춤';
+      if (item.change === 'hold') return `= ${/음주/.test(reason) ? '어제 음주 · ' : ''}${item.input === 'weight' ? '무게 ' : ''}유지`;
+      return '';
+    };
     const setHasValue = (item, s) => item.input === 'hold' ? s.seconds != null : (item.input === 'reps' ? s.reps != null : (s.weight != null && s.reps != null));
     // 진행 중인 운동 → logs 한 줄. 체크한(done) 세트만 저장한다. 칼로리는 다루지 않는다.
     const WORKOUT_PLACE_LABELS = { company: '회사', apartment: '아파트', home: '집' };
@@ -596,7 +638,7 @@
             name: item.name, key: item.key, kind: 'strength', targets: item.targets, source: 'coach', equipment: item.equipment, input: item.input,
             // 계획했던 세트 수(체크 안 한 세트 포함). 일부러 덜 한 날을 다음 무게 판단에서 '실패'로 보지 않게 쓴다.
             plannedSets: item.sets.length,
-            sets: item.doneSets.map(s => ({ weight: item.input === 'hold' ? null : (s.weight ?? null), unit: 'kg', reps: item.input === 'hold' ? null : (s.reps ?? null), seconds: item.input === 'hold' ? (s.seconds ?? null) : null, ...(s.failed || setMissedTarget(s) ? { failed: true } : {}), ...(s.target ? { target: s.target } : {}) })),
+            sets: item.doneSets.map(s => ({ weight: item.input === 'hold' ? null : (s.weight ?? null), unit: 'kg', reps: item.input === 'hold' ? null : (s.reps ?? null), seconds: item.input === 'hold' ? (s.seconds ?? null) : null, ...(s.failed || setMissedTarget(s) ? { failed: true } : {}), ...(s.target ? { target: s.target } : {}), ...(s.plan ? { plan: s.plan } : {}) })),
           })),
         },
       };
@@ -614,7 +656,7 @@
           return {
             key: item.key || ('custom:' + item.name), name: item.name, equipment: item.equipment || entry?.equipment || 'machine',
             targets: item.targets || entry?.targets || [], input: item.input || exerciseInputKind(entry), restSec: restSecondsFor(entry || { key: item.key }), last: null,
-            sets: (item.sets || []).map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, done: true, failed: !!s.failed && !s.target, ...(s.target ? { target: s.target } : {}) })),
+            sets: (item.sets || []).map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, done: true, failed: !!s.failed && !s.target && !s.plan, ...(s.target ? { target: s.target } : {}), ...(s.plan ? { plan: s.plan } : {}) })),
           };
         }),
       };
@@ -713,7 +755,7 @@
       if (alcohol) { change = 'hold'; reason = '어제 음주 · 무게 유지, 세트 1개 줄임'; }
       else if (hardTwice) { change = 'down'; reason = '"힘들었어요" 두 번 연속 · 약 10% 낮춤'; }
       else if (!last.coach) { reason = '지난번 그대로(예전 기록이라 평가 없음)'; }
-      else if (last.missed) { reason = '지난번 목표를 못 채운 세트가 있어 유지'; }
+      else if (last.missed) { reason = missedSetReason(last.sets); }
       else if (last.failed) { reason = '지난번 실패 세트가 있어 유지'; }
       else if (last.plannedSets != null && last.sets.length < last.plannedSets) { reason = '지난번 덜 해서 유지'; }
       else if (last.rating === 'hard') { reason = '지난번 힘들었어요 · 유지'; }
@@ -3420,6 +3462,8 @@
       // ★ v0.7.0 쉬는 시간 크기: 전체 화면(기본) / 작게. 이 기기에 기억한다.
       const [restSmall, setRestSmall] = useState(() => { try { return localStorage.getItem('workoutRestSize') === 'small'; } catch { return false; } });
       const changeRestSize = (small) => { setRestSmall(small); try { localStorage.setItem('workoutRestSize', small ? 'small' : 'full'); } catch { /* 기억 못 해도 동작 */ } };
+      const [lastOpen, setLastOpen] = useState(null); // ★ v0.7.1 지난번·이유를 펼친 종목 key
+      const [restTouchedAt, setRestTouchedAt] = useState(0); // ★ v0.7.1 쉬는 화면에서 마지막으로 고친 때(고치는 중이면 5초 더 연다)
       const moveAnchorRef = useRef(null); // { index, dir, top } 누른 화살표의 화면 위치
       const [undo, setUndo] = useState(null); // { key, place } 장소 목록 자동 추가 되돌리기
       const [confirmCancel, setConfirmCancel] = useState(false);
@@ -3505,7 +3549,7 @@
         const st = item.sets[setIdx];
         if (!setHasValue(item, st)) { setEditing({ item: idx, set: setIdx }); return; }
         unlockWorkoutAudio();
-        if (st.done) { updateItem(idx, it => ({ ...it, lowerUndo: null, sets: it.sets.map((x, j) => j === setIdx ? { ...x, done: false } : x) })); return; }
+        if (st.done) { updateItem(idx, it => ({ ...it, lowerUndo: null, sets: it.sets.map((x, j) => j === setIdx ? { ...x, done: false, plan: null } : x) })); return; }
         updateItem(idx, it => completeSessionSet(it, setIdx));
         setEditing(e => e && e.item === idx && e.set === setIdx ? null : e); // ★ v0.6.9 ✓ 하면 입력창을 닫는다
         startRest(idx, setIdx);
@@ -4015,14 +4059,34 @@
       const itemKey = (idx) => `${session.items[idx].key}:${session.items.slice(0, idx).filter(it => it.key === session.items[idx].key).length}`;
       const stepper = (label, value, step, unit, onChange) => (
         <div className="flex items-center gap-1.5">
-          <span className="text-xs font-bold text-gray-700 w-8 shrink-0">{label}</span>
-          <button type="button" onClick={() => onChange(Math.max(0, roundWeight((Number(value) || 0) - step)))} aria-label={`${label} ${step} 줄이기`} data-step="minus" className="w-12 h-11 shrink-0 rounded-xl bg-white border-2 border-green-500 shadow font-bold text-sm text-green-700 active:bg-green-100 active:scale-95">−{step}</button>
+          <span className={`text-xs font-bold w-8 shrink-0 ${label === '무게' ? 'text-[#465f87]' : 'text-[#426a56]'}`}>{label}</span>
+          <button type="button" onClick={() => onChange(Math.max(0, roundWeight((Number(value) || 0) - step)))} aria-label={`${label} ${step} 줄이기`} data-step="minus" className={`w-12 h-11 shrink-0 rounded-xl bg-white border-2 shadow font-bold text-sm active:scale-95 ${label === '무게' ? 'border-[#6d84aa] text-[#465f87] active:bg-[#e6ebf3]' : 'border-[#6d927c] text-[#426a56] active:bg-[#e6efe9]'}`}>−{step}</button>
           <input type="number" inputMode="decimal" value={value ?? ''} onChange={e => onChange(e.target.value === '' ? null : Math.max(0, Number(e.target.value)))}
             aria-label={label} className="w-16 h-11 min-w-0 text-center text-base bg-white border border-gray-300 rounded-lg font-bold" />
-          <button type="button" onClick={() => onChange(roundWeight((Number(value) || 0) + step))} aria-label={`${label} ${step} 늘리기`} data-step="plus" className="w-12 h-11 shrink-0 rounded-xl bg-white border-2 border-green-500 shadow font-bold text-sm text-green-700 active:bg-green-100 active:scale-95">+{step}</button>
+          <button type="button" onClick={() => onChange(roundWeight((Number(value) || 0) + step))} aria-label={`${label} ${step} 늘리기`} data-step="plus" className={`w-12 h-11 shrink-0 rounded-xl bg-white border-2 shadow font-bold text-sm active:scale-95 ${label === '무게' ? 'border-[#6d84aa] text-[#465f87] active:bg-[#e6ebf3]' : 'border-[#6d927c] text-[#426a56] active:bg-[#e6efe9]'}`}>+{step}</button>
           <span className="text-xs text-gray-500">{unit}</span>
         </div>
       );
+      const itemTitle = (item) => {
+        const entry = entryFor(item.key);
+        const tag = item.supplement ? <span className="text-[11px] font-bold text-amber-700 mr-1 align-middle">+ 보충</span> : null;
+        return entry && !entry.custom
+          ? <>{tag}<button type="button" onClick={() => onShowInfo(entry)} data-exercise-name className="font-bold text-gray-900 text-left">{item.name} <span className="text-sm text-gray-400">ⓘ</span></button></>
+          : <>{tag}<span className="font-bold text-gray-900">{item.name}</span></>;
+      };
+      const lastText = (item) => {
+        const entry = entryFor(item.key);
+        const last = item.last && entry ? (history.get(entry.key) || []).find(h => h.date === item.last.date) : null;
+        return last ? formatLastSets(item.input, last.sets) : '';
+      };
+      const lastInfo = (item) => {
+        if (!item.last) return !session.editLogId && !item.sets.some(x => x.done) ? <p className="text-gray-400" data-item-first>처음 · 첫 세트를 입력하면 아래로 복사돼요</p> : null;
+        const text = lastText(item);
+        return (
+          <button type="button" onClick={() => setLastOpen(lastOpen === item.key ? null : item.key)} aria-expanded={lastOpen === item.key} data-item-last
+            className="block w-full truncate text-left text-gray-500 py-0.5">{lastWeeksAgo(item.last.date, session.date)}{text || `${Number(item.last.date.slice(5, 7))}/${Number(item.last.date.slice(8, 10))}`}</button>
+        );
+      };
       const lowerUndoBox = (item, idx) => (
         <div className="bg-blue-50 border border-blue-200 rounded-xl px-3 py-2 mb-2 flex items-center justify-between gap-2" data-lower-undo>
           <span className="text-xs font-bold text-blue-900">남은 {item.lowerUndo.sets.length}세트도 {item.lowerUndo.weight}kg으로 낮췄어요</span>
@@ -4033,48 +4097,85 @@
       const restFromIdx = session.rest?.from ? session.items.findIndex(it => it.key === session.rest.from.key) : -1;
       const restItem = restFromIdx >= 0 ? session.items[restFromIdx] : null;
       const restSet = restItem?.sets[session.rest.from.set] || null;
-      const restNext = restLeft > 0 ? nextSessionSet(session.items, restFromIdx) : null;
-      const restField = restItem?.input === 'hold' ? 'seconds' : 'reps';
-      const restStep = restField === 'seconds' ? 5 : 1;
-      const restUnit = restField === 'seconds' ? '초' : '회';
-      const skipRest = () => update(s => ({ ...s, rest: null }));
+      const restOpen = !!session.rest && (restLeft > 0 || now - restTouchedAt < REST_EDIT_HOLD_MS);
+      const restNext = restOpen ? nextSessionSet(session.items, restFromIdx) : null;
+      const skipRest = () => { setRestTouchedAt(0); update(s => ({ ...s, rest: null })); };
+      const undoRestCheck = () => { updateItem(restFromIdx, it => ({ ...it, lowerUndo: null, sets: it.sets.map((x, j) => j === session.rest.from.set ? { ...x, done: false, plan: null } : x) })); skipRest(); };
+      // 숫자 입력 없이 +−만. 무게와 횟수(또는 초)를 한 줄에.
+      const restSteppers = (idx, setIdx, main) => {
+        // 다음 할 것(main)은 한 줄에 하나씩 크게, 방금 한 것은 한 줄에 작게. 무게는 파랑, 횟수·시간은 초록(사용자 선택: 채도를 낮춘 색).
+        const item = session.items[idx]; const st = item.sets[setIdx];
+        const cell = (label, field, step, unit) => {
+          const blue = field === 'weight';
+          const btn = main ? (blue ? 'bg-[#465f87] border-[#7a90b3] text-[#f3f6fa] active:bg-[#55709b]' : 'bg-[#426a56] border-[#77997f] text-[#f3f8f5] active:bg-[#4f7c65]')
+            : (blue ? 'bg-gray-900 border-[#3a5a90] text-[#a3bbdf] active:bg-gray-700' : 'bg-gray-900 border-[#33704f] text-[#a5d1b5] active:bg-gray-700');
+          const size = main ? 'w-20 h-12 text-base' : 'w-11 h-11 text-sm';
+          const change = (dir) => { setRestTouchedAt(Date.now()); updateSet(idx, setIdx, { [field]: Math.max(0, roundWeight((Number(st[field]) || 0) + dir * step)) }); };
+          return (
+            <div key={field} className={`min-w-0 flex items-center ${main ? 'gap-2' : `gap-0.5 ${blue ? 'flex-[1.25]' : 'flex-1'}`}`} data-rest-field={field}>
+              {main && <span className={`w-8 shrink-0 text-xs font-bold ${blue ? 'text-[#aebdd3]' : 'text-[#adc6b9]'}`}>{label}</span>}
+              <button type="button" aria-label={`${label} ${step} 줄이기`} onClick={() => change(-1)} className={`${size} shrink-0 rounded-xl border-2 font-bold active:scale-95 ${btn}`}>−{step}</button>
+              <span className={`min-w-0 flex-1 text-center ${main ? 'text-2xl text-white' : 'text-base text-gray-300'} font-extrabold leading-tight whitespace-nowrap`}>{st[field] ?? '–'}<span className={`font-bold text-gray-400 ${main ? 'text-xs ml-0.5' : 'block text-[11px]'}`}>{unit}</span></span>
+              <button type="button" aria-label={`${label} ${step} 늘리기`} onClick={() => change(1)} className={`${size} shrink-0 rounded-xl border-2 font-bold active:scale-95 ${btn}`}>+{step}</button>
+            </div>
+          );
+        };
+        const hasWeight = item.input !== 'hold' && (item.input === 'weight' || item.key === 'weighted-pull-up');
+        return (
+          <div className={main ? 'space-y-2 mt-2' : 'flex items-center gap-2 mt-2'}>
+            {hasWeight && cell('무게', 'weight', weightEditStep(item), 'kg')}
+            {hasWeight && !main && <span className="w-px self-stretch bg-gray-600 mx-1" aria-hidden="true"></span>}
+            {item.input === 'hold' ? cell('시간', 'seconds', 5, '초') : cell('횟수', 'reps', 1, '회')}
+          </div>
+        );
+      };
+      const restLowered = restNext && restNext.item === restFromIdx ? restItem?.lowerUndo : null;
+      const restSameLeft = restNext ? session.items[restNext.item].sets.filter((x, j) => j > restNext.set && !x.done).length : 0;
       const restPercent = Math.min(100, (restLeft / (session.rest?.total || 60)) * 100);
-      const restScreen = restLeft > 0 && !restSmall && ReactDOM.createPortal(
+      const restScreen = restOpen && !restSmall && ReactDOM.createPortal(
         <div className="fixed inset-0 z-[95] bg-gray-900 text-white overflow-y-auto" role="dialog" aria-label="쉬는 시간" data-rest-screen>
-          <div className="min-h-full max-w-lg mx-auto flex flex-col justify-between gap-5 px-5 pt-[calc(env(safe-area-inset-top)+16px)] pb-[calc(env(safe-area-inset-bottom)+20px)]">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-bold text-gray-300">쉬는 시간 · 세트 {doneCount}/{totalCount}</span>
-              <button type="button" onClick={() => changeRestSize(true)} data-rest-small className="text-sm font-bold bg-gray-700 px-3.5 py-2.5 rounded-xl">작게 보기</button>
-            </div>
-            <div className="text-center">
-              <p className="text-8xl font-extrabold tabular-nums leading-none text-green-400" data-rest-clock>{formatClock(restLeft)}</p>
-              <div className="h-3 bg-gray-700 rounded-full overflow-hidden mt-5"><div className="h-full bg-green-500 transition-all" style={{ width: `${restPercent}%` }}></div></div>
-              <div className="grid grid-cols-3 gap-2 mt-5">
-                <button type="button" onClick={() => adjustRest(-10)} data-rest-minus className="py-3.5 rounded-2xl bg-gray-700 font-bold">−10초</button>
-                <button type="button" onClick={() => adjustRest(10)} data-rest-plus className="py-3.5 rounded-2xl bg-gray-700 font-bold">+10초</button>
-                <button type="button" onClick={skipRest} data-rest-skip className="py-3.5 rounded-2xl bg-green-600 font-bold">건너뛰기</button>
+          <div className="min-h-full max-w-lg landscape:max-w-5xl mx-auto flex flex-col justify-between gap-4 landscape:grid landscape:grid-cols-2 landscape:items-center landscape:gap-6 px-5 pt-[calc(env(safe-area-inset-top)+16px)] pb-[calc(env(safe-area-inset-bottom)+20px)]">
+            <div className="space-y-5 landscape:space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-bold text-gray-300">쉬는 시간 · 세트 {doneCount}/{totalCount}</span>
+                <button type="button" onClick={() => changeRestSize(true)} data-rest-small className="text-sm font-bold bg-gray-700 px-3.5 py-2.5 rounded-xl">작게 보기</button>
               </div>
-            </div>
-            {restNext && (
-              <div className="bg-gray-800 border border-gray-600 rounded-2xl p-4" data-rest-next>
-                <p className="text-xs font-bold text-gray-400">다음</p>
-                <p className="text-lg font-bold mt-0.5">{session.items[restNext.item].name}</p>
-                <p className="text-2xl font-extrabold text-green-300 mt-0.5">{formatSessionSet(session.items[restNext.item], session.items[restNext.item].sets[restNext.set]) || '무게·횟수 정하기'} <span className="text-sm font-bold text-gray-400">{restNext.set + 1}/{session.items[restNext.item].sets.length}세트</span></p>
-              </div>
-            )}
-            {restItem?.lowerUndo && lowerUndoBox(restItem, restFromIdx)}
-            {restSet?.done && restSet[restField] != null && (
-              <div className="bg-gray-800 border border-gray-600 rounded-2xl p-4" data-rest-fix>
-                <p className="text-xs font-bold text-gray-400">방금 한 세트{setMissedTarget(restSet) ? <span className="text-amber-400"> · 목표 {formatSessionSet(restItem, restSet.target)}</span> : null}</p>
-                <div className="flex items-center justify-between gap-3 mt-1.5">
-                  <span className="text-sm font-bold">{restItem.name}<span className="block text-base">{formatSessionSet(restItem, restSet)}</span></span>
-                  <span className="flex gap-2 shrink-0">
-                    <button type="button" aria-label={`방금 한 세트 ${restStep}${restUnit} 줄이기`} onClick={() => updateSet(restFromIdx, session.rest.from.set, { [restField]: Math.max(0, Number(restSet[restField]) - restStep) })} className="min-w-[56px] py-3 rounded-xl border-2 border-gray-500 bg-gray-700 font-bold">−{restStep}{restUnit}</button>
-                    <button type="button" aria-label={`방금 한 세트 ${restStep}${restUnit} 늘리기`} onClick={() => updateSet(restFromIdx, session.rest.from.set, { [restField]: Number(restSet[restField]) + restStep })} className="min-w-[56px] py-3 rounded-xl border-2 border-gray-500 bg-gray-700 font-bold">+{restStep}{restUnit}</button>
-                  </span>
+              <div className="text-center">
+                <p className="text-[clamp(52px,10vh,96px)] landscape:text-7xl font-extrabold tabular-nums leading-none text-green-400" data-rest-clock>{formatClock(restLeft)}</p>
+                <div className="h-3 bg-gray-700 rounded-full overflow-hidden mt-3"><div className="h-full bg-green-500 transition-all" style={{ width: `${Math.max(0, restPercent)}%` }}></div></div>
+                <div className="grid grid-cols-3 gap-2 mt-3">
+                  <button type="button" onClick={() => adjustRest(-10)} data-rest-minus className="py-3 rounded-2xl bg-gray-700 font-bold">−10초</button>
+                  <button type="button" onClick={() => adjustRest(10)} data-rest-plus className="py-3 rounded-2xl bg-gray-700 font-bold">+10초</button>
+                  <button type="button" onClick={skipRest} data-rest-skip className="py-3 rounded-2xl bg-green-600 font-bold">{restLeft > 0 ? '건너뛰기' : '닫기'}</button>
                 </div>
               </div>
-            )}
+            </div>
+            <div className="flex-1 flex flex-col justify-between gap-5 landscape:gap-4">
+              <div className="space-y-3">
+                {restNext && (
+                  <div className="bg-slate-800 border-2 border-[#82a392] rounded-2xl p-3.5" data-rest-next>
+                    <p className="text-xs font-bold text-[#adc6b9]">다음 할 것</p>
+                    <p className="text-lg font-bold">{session.items[restNext.item].name} <span className="text-sm text-gray-300 whitespace-nowrap">{restNext.set + 1}/{session.items[restNext.item].sets.length}세트</span></p>
+                    {restSteppers(restNext.item, restNext.set, true)}
+                    {(restSameLeft > 0 || restLowered) && (
+                      <div className="flex gap-2 mt-2.5">
+                        {restLowered && <button type="button" onClick={() => { setRestTouchedAt(Date.now()); updateItem(restFromIdx, undoLoweredSets); }} data-lower-undo className="flex-1 min-w-0 text-xs font-bold text-[#d5deeb] bg-[#2b3a55] border border-[#7a90b3] px-1 py-2.5 rounded-lg">남은 {restLowered.sets.length}세트 낮춤 · 되돌리기</button>}
+                        {restSameLeft > 0 && <button type="button" onClick={() => { setRestTouchedAt(Date.now()); sameForRest(restNext.item, restNext.set); }} data-rest-same className="flex-1 min-w-0 text-xs font-bold text-gray-200 bg-slate-700 border border-slate-500 px-1 py-2.5 rounded-lg">남은 {restSameLeft}세트도 같게</button>}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+              {restSet?.done && (
+                <div className="bg-gray-800 border border-gray-700 rounded-2xl p-3" data-rest-fix>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="min-w-0 text-sm font-bold text-gray-300"><span className="block text-xs text-gray-400">✓ 방금 한 것</span>{restItem.name} <span className="text-xs text-gray-400 whitespace-nowrap">{session.rest.from.set + 1}세트</span></p>
+                    <button type="button" onClick={undoRestCheck} data-rest-uncheck className="shrink-0 text-xs font-bold text-gray-300 bg-gray-700 px-2.5 py-2 rounded-lg">체크 취소</button>
+                  </div>
+                  {restSteppers(restFromIdx, session.rest.from.set, false)}
+                </div>
+              )}
+            </div>
           </div>
         </div>, document.body);
       return (
@@ -4127,17 +4228,16 @@
           )}
           {session.items.map((item, idx) => (
             <div key={itemKey(idx)} className={`bg-white rounded-3xl p-4 shadow-sm ${movedKey === item.key ? 'wk-moved' : ''}`} data-session-item={item.key} data-session-index={idx}>
-              <div className="flex items-start justify-between gap-2 mb-2">
-                <div className="min-w-0 text-sm">
-                  {item.supplement ? <span className="text-[11px] font-bold text-amber-700 mr-1">+ 보충</span> : null}{nameButton(item.key, item.name)}
-                  {item.reason && <span className={`block text-[11px] font-bold ${item.change === 'up' ? 'text-green-700' : item.change === 'down' ? 'text-blue-600' : 'text-gray-500'}`} data-item-reason>{{ up: '↑ ', hold: '= ', down: '↓ ', new: '' }[item.change] || ''}{item.reason}</span>}
-                  <span className="block text-[11px] text-gray-400">
-                    {item.equipment === 'dumbbell' ? '한 손 무게 · ' : ''}{item.last ? `지난번 ${Number(item.last.date.slice(5, 7))}/${Number(item.last.date.slice(8, 10))}` : (session.editLogId ? '' : '처음 · 첫 세트를 입력하면 아래로 복사돼요')}
-                  </span>
-                  <button type="button" onClick={() => setRestEditing(restEditing === idx ? null : idx)} data-rest-label
-                    className="text-[11px] font-bold text-green-700 underline decoration-dotted underline-offset-2">
-                    쉬는 시간 {item.restSec}초{places.restByKey?.[item.key] ? ' · 직접 정함' : ''}
-                  </button>
+              {/* ★ v0.7.1 제목 한 줄 / 지난번·휴식·이유 + 이동·빼기 한 줄 */}
+              <div className="text-lg leading-snug" data-item-title>{itemTitle(item)}</div>
+              <div className="flex items-center justify-between gap-2 mt-1 mb-2">
+                <div className="min-w-0 flex-1 text-xs leading-snug">
+                  {lastInfo(item)}
+                  <div className="flex items-center gap-1.5">
+                    <button type="button" onClick={() => setRestEditing(restEditing === idx ? null : idx)} data-rest-label aria-label={`쉬는 시간 ${item.restSec}초 바꾸기`}
+                      className="shrink-0 py-1 text-xs font-bold text-green-700">휴식 {item.restSec}초 <span className="text-gray-400">›</span></button>
+                    {shortReason(item) && <span className={`min-w-0 truncate font-bold ${item.change === 'up' ? 'text-green-700' : item.change === 'down' ? 'text-blue-600' : 'text-gray-500'}`} data-item-reason>{shortReason(item)}</span>}
+                  </div>
                 </div>
                 <div className="flex gap-1 shrink-0">
                   <button type="button" onClick={e => move(idx, -1, e.currentTarget)} disabled={idx === 0} aria-label="위로" data-move="-1" className="w-9 h-9 rounded-lg bg-white border border-gray-200 text-gray-600 text-sm shadow-sm disabled:opacity-30">↑</button>
@@ -4145,6 +4245,12 @@
                   <button type="button" onClick={() => setRemoving(removing === idx ? null : idx)} className="h-9 px-2 rounded-lg bg-white border border-gray-200 text-gray-600 text-xs font-bold shadow-sm">빼기</button>
                 </div>
               </div>
+              {lastOpen === item.key && (lastText(item) || item.reason) && (
+                <p className="text-xs text-gray-600 bg-gray-50 rounded-xl px-3 py-2 mb-2 leading-relaxed" data-last-full>
+                  {lastText(item) && <span className="block">지난번 {Number(item.last.date.slice(5, 7))}/{Number(item.last.date.slice(8, 10))} · {lastText(item)}</span>}
+                  {item.reason && <span className="block font-bold">{item.reason}</span>}
+                </p>
+              )}
               {restEditing === idx && (
                 <div className="bg-green-50 rounded-xl p-2.5 mb-2" data-rest-chooser>
                   <p className="text-[11px] text-green-800 mb-1.5">이 종목의 쉬는 시간(다음에도 기억해요)</p>
@@ -4173,19 +4279,19 @@
                   const text = formatSessionSet(item, st);
                   return (
                     <div key={j} data-session-set={j}>
-                      <div className={`flex items-center gap-2 rounded-xl px-2 py-1.5 border ${isEditing ? 'bg-white border-green-500' : st.done ? 'bg-green-50 border-green-200' : 'bg-white border-gray-200'}`} data-set-row>
+                      <div className={`flex items-center gap-2 rounded-xl px-2 py-1.5 border ${isEditing ? 'bg-white border-[#82a392]' : st.done ? 'bg-green-50 border-green-200' : 'bg-white border-gray-200'}`} data-set-row>
                         <span className="w-5 text-xs font-bold text-gray-400 text-center">{j + 1}</span>
                         <button type="button" onClick={() => setEditing(isEditing ? null : { item: idx, set: j })} data-set-value
                           className={`flex-1 min-h-[40px] text-left text-sm font-bold ${text ? 'text-gray-800' : 'text-gray-400'}`}>
-                          {text || '입력'}{setMissedTarget(st) ? <span className="ml-1.5 text-[11px] font-bold text-amber-600 whitespace-nowrap" data-set-target>/ 목표 {formatSessionSet(item, st.target)}</span> : st.failed ? <span className="ml-1.5 text-[11px] text-red-500">실패</span> : null}
+                          {text || '입력'}{st.failed ? <span className="ml-1.5 text-[11px] text-red-500">실패</span> : null}
                         </button>
                         <button type="button" onClick={() => toggleDone(idx, j)} aria-label={`${j + 1}세트 ${st.done ? '취소' : '완료'}`} data-set-done={st.done ? 'yes' : 'no'}
                           className={`w-10 h-10 rounded-full border-2 flex items-center justify-center text-lg font-bold ${st.done ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-gray-300'}`}>✓</button>
                       </div>
                       {isEditing && (
-                        <div className="mt-1.5 mb-2 ml-3 bg-green-50 border-2 border-green-300 rounded-xl p-3 space-y-2" data-set-editor>
-                          <p className="text-xs font-bold text-green-800">{j + 1}세트 고치기{st.target ? <span className="font-normal"> · 목표 {formatSessionSet(item, st.target)} · 실제로 한 만큼 적으세요</span> : null}</p>
-                          {item.input !== 'hold' && (item.input === 'weight' || item.key === 'weighted-pull-up') && stepper('무게', st.weight, WEIGHT_STEP, 'kg', v => updateSet(idx, j, { weight: v }))}
+                        <div className="mt-1.5 mb-2 ml-3 bg-[#f1f6f3] border-2 border-[#a9c2b4] rounded-xl p-3 space-y-2" data-set-editor>
+                          <p className="text-xs font-bold text-[#3a5a4a]">{item.equipment === 'dumbbell' ? '한 손 무게 · ' : ''}{j + 1}세트 고치기</p>
+                          {item.input !== 'hold' && (item.input === 'weight' || item.key === 'weighted-pull-up') && stepper('무게', st.weight, weightEditStep(item), 'kg', v => updateSet(idx, j, { weight: v }))}
                           {item.input !== 'hold' && stepper('횟수', st.reps, 1, '회', v => updateSet(idx, j, { reps: v == null ? null : Math.round(v) }))}
                           {item.input === 'hold' && stepper('시간', st.seconds, 5, '초', v => updateSet(idx, j, { seconds: v == null ? null : Math.round(v) }))}
                           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -4684,7 +4790,7 @@
                     className={`shrink-0 px-3 py-2 rounded-xl text-sm font-bold ${restSoundOn(current) ? 'bg-green-600 text-white' : 'bg-gray-100 text-gray-500'}`}>{restSoundOn(current) ? '🔔 켜짐' : '🔕 꺼짐'}</button>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-gray-400">
-                  <span>종목마다 다르게 하려면 운동 중 종목 카드의 "쉬는 시간"을 누르세요.{Object.keys(current.restByKey || {}).length ? ` (직접 정한 종목 ${Object.keys(current.restByKey).length}개)` : ''}</span>
+                  <span>종목마다 다르게 하려면 운동 중 종목 카드의 "휴식 80초"를 누르세요.{Object.keys(current.restByKey || {}).length ? ` (직접 정한 종목 ${Object.keys(current.restByKey).length}개)` : ''}</span>
                   {(current.rest?.big || current.rest?.small) && (
                     <button type="button" disabled={saving} onClick={() => { const rest = { ...(current.rest || {}) }; delete rest.big; delete rest.small; save({ ...current, rest }); }}
                       className="shrink-0 font-bold text-gray-500 underline">기본값으로</button>

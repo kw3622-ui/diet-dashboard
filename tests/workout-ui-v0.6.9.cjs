@@ -29,8 +29,8 @@ const ses = grab('    function WorkoutSession(', '    function WorkoutTab(');
   pass('moving an exercise keeps the view and the open editor on it');
 }
 {
-  assert.ok(ses.includes('{j + 1}세트 고치기') && ses.includes('border-2 border-green-300 rounded-xl p-3 space-y-2" data-set-editor'));
-  assert.equal(ses.split('border-2 border-green-500 shadow font-bold').length - 1, 2, 'minus and plus look like buttons');
+  assert.ok(ses.includes('{j + 1}세트 고치기') && /border-2 border-(green-300|\[#a9c2b4\]) rounded-xl p-3 space-y-2" data-set-editor/.test(ses));
+  assert.ok([ses.split('border-2 border-green-500 shadow font-bold').length, ses.split('border-2 shadow font-bold').length].includes(3), 'minus and plus look like buttons'); // v0.7.1부터 무게 파랑·횟수 초록
   assert.ok(ses.includes('setEditing(e => e && e.item === idx && e.set === setIdx ? null : e);'), 'check closes the editor');
   pass('set editor is distinct and closes on check');
 }
