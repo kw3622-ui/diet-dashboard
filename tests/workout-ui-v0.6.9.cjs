@@ -31,7 +31,7 @@ const ses = grab('    function WorkoutSession(', '    function WorkoutTab(');
 {
   assert.ok(ses.includes('{j + 1}세트 고치기') && ses.includes('border-2 border-green-300 rounded-xl p-3 space-y-2" data-set-editor'));
   assert.equal(ses.split('border-2 border-green-500 shadow font-bold').length - 1, 2, 'minus and plus look like buttons');
-  assert.ok(ses.includes('setEditing(e => e && e.item === idx && e.set === setIdx ? null : e); startRest(item);'), 'check closes the editor');
+  assert.ok(ses.includes('setEditing(e => e && e.item === idx && e.set === setIdx ? null : e);'), 'check closes the editor');
   pass('set editor is distinct and closes on check');
 }
 {

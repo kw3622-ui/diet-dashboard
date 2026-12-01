@@ -42,6 +42,10 @@
     @keyframes rtFocus { 0%, 35% { background-color: rgb(209 250 229); box-shadow: 0 0 0 2px rgb(110 231 183); } 100% { background-color: transparent; box-shadow: 0 0 0 2px transparent; } }
     .rt-focus { animation: rtFocus 1.8s ease-out; border-radius: 0.75rem; }
     @media (prefers-reduced-motion: reduce) { .rt-focus { animation-duration: 0.01s; } }
+    /* ★ v0.6.9 운동 순서를 바꾼 종목: 초록 테두리가 잠깐 보였다가 사라진다 */
+    @keyframes wkMoved { 0%, 40% { box-shadow: 0 0 0 3px rgb(74 222 128); } 100% { box-shadow: 0 0 0 3px transparent; } }
+    .wk-moved { animation: wkMoved 1.2s ease-out; }
+    @media (prefers-reduced-motion: reduce) { .wk-moved { animation-duration: 0.01s; } }
     .rt-chip-fade { opacity: 0; transform: scale(.85); max-width: 0 !important; padding-left: 0 !important; padding-right: 0 !important; border-width: 0 !important; margin-right: -0.375rem; }
     /* 루틴 탭 줄: 줄 높이가 접히며 사라진다 */
     .rt-row { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s ease, opacity .3s ease; }
@@ -402,10 +406,10 @@
           const list = history.get(entry.key) || [];
           list.push({
             date, time: String(log?.log_time || ''), location,
-            sets: item.sets.map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null })),
+            sets: item.sets.map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, ...(s.target ? { target: s.target } : {}) })),
             // ★ v0.5.5 무게 올리기 판단용: 탭 기록인지, 평가, 실패 세트, 계획 세트 수
             coach: log?.exercise_meta?.detailSource === 'coach', rating: log?.exercise_meta?.session?.rating || null,
-            failed: item.sets.some(s => s.failed), plannedSets: Number.isInteger(item.plannedSets) ? item.plannedSets : null,
+            failed: item.sets.some(s => s.failed || setMissedTarget(s)), missed: item.sets.some(setMissedTarget), plannedSets: Number.isInteger(item.plannedSets) ? item.plannedSets : null,
           });
           history.set(entry.key, list);
         }
@@ -428,18 +432,65 @@
       if (!last || !last.sets.length) return last;
       const list = history?.get(entry?.key) || [];
       const target = Math.max(last.sets.length, ...list.slice(0, PLANNED_SET_LOOKBACK).map(h => h.sets.length));
-      const sets = [...last.sets];
-      while (sets.length < target) sets.push({ ...last.sets[last.sets.length - 1] });
+      const sets = last.sets.map(nextGoalSet);
+      while (sets.length < target) sets.push({ ...sets[last.sets.length - 1] });
       return { ...last, sets };
     };
     const emptySet = () => ({ weight: null, reps: null, seconds: null, done: false, failed: false });
+    // ★ v0.7.0 세트 목표: 시작할 때의 값을 기억해 두고, 실제로 한 값이 모자라면 다음에 무게를 올리지 않는다(실패 버튼 대신).
+    const setTargetOf = (st) => [st?.weight, st?.reps, st?.seconds].some(v => v != null) ? { weight: st.weight ?? null, reps: st.reps ?? null, seconds: st.seconds ?? null } : null;
+    const setMissedTarget = (st) => !!st?.target && ['weight', 'reps', 'seconds'].some(k => st.target[k] != null && st[k] != null && Number(st[k]) < Number(st.target[k]));
+    // 다음에 미리 채울 값: 무게는 실제로 한 값, 횟수·초는 모자랐으면 목표로 되돌린다(목표가 저절로 낮아지지 않게).
+    const nextGoalSet = (st) => {
+      const { target, ...rest } = st;
+      if (!target) return rest;
+      const up = (k) => target[k] != null && rest[k] != null ? Math.max(Number(rest[k]), Number(target[k])) : rest[k];
+      return { ...rest, reps: up('reps'), seconds: up('seconds') };
+    };
+    // 세트를 체크(✓)할 때: 처음 하는 종목이면 남은 세트의 목표를 정하고, 무게를 낮췄으면 원래 같은 무게였던 남은 세트도 낮춘다.
+    // 횟수만 줄었거나 무게를 올린 때, 세트마다 무게를 다르게 짠 계획은 그대로 둔다.
+    const completeSessionSet = (item, setIdx) => {
+      const st = item.sets[setIdx];
+      const lowered = st.target?.weight != null && st.weight != null && Number(st.weight) < Number(st.target.weight);
+      const undo = [];
+      const sets = item.sets.map((x, j) => {
+        const { auto, ...base } = x;
+        if (j === setIdx) return { ...base, done: true };
+        if (j < setIdx || base.done) return base;
+        if (auto && !base.target && setTargetOf(base)) return { ...base, target: setTargetOf(base) };
+        if (lowered && base.weight != null && base.target?.weight === st.target.weight && Number(base.weight) > Number(st.weight)
+          && (base.weight === base.target.weight || base.lowered)) {
+          undo.push({ set: j, weight: base.weight, lowered: !!base.lowered });
+          return { ...base, weight: st.weight, lowered: true };
+        }
+        return base;
+      });
+      return { ...item, sets, lowerUndo: undo.length ? { weight: st.weight, sets: undo } : null };
+    };
+    const undoLoweredSets = (item) => ({
+      ...item, lowerUndo: null,
+      sets: item.sets.map((x, j) => {
+        const u = (item.lowerUndo?.sets || []).find(v => v.set === j);
+        return u && !x.done ? { ...x, weight: u.weight, lowered: u.lowered } : x;
+      }),
+    });
+    // 다음에 할 세트: 같은 종목의 남은 세트 → 아래 종목 → 처음부터.
+    const nextSessionSet = (items, fromIdx) => {
+      const n = (items || []).length;
+      for (let k = 0; k < n; k++) {
+        const i = (Math.max(0, fromIdx) + k) % n;
+        const set = items[i].sets.findIndex(x => !x.done);
+        if (set >= 0) return { item: i, set };
+      }
+      return null;
+    };
     const makeSessionItem = (entry, last, places) => ({
       key: entry.key, name: entry.name, equipment: entry.equipment, targets: entry.targets || [],
       input: exerciseInputKind(entry), restSec: restSecondsFor(entry, places),
       last: last ? { date: last.date, location: last.location } : null,
       lastBest: last ? Math.max(0, ...last.sets.map(s => Number(s.weight) || 0)) || null : null,
       sets: last && last.sets.length
-        ? last.sets.map(s => ({ ...emptySet(), weight: s.weight, reps: s.reps, seconds: s.seconds }))
+        ? last.sets.map(s => ({ ...emptySet(), weight: s.weight, reps: s.reps, seconds: s.seconds, target: setTargetOf(s) }))
         : [emptySet(), emptySet(), emptySet()],
     });
     // 최근 근력 운동 몇 번(빠른 시작 "최근 운동 그대로"): 날짜, 큰 부위 이름, 종목 key
@@ -537,7 +588,7 @@
           version: 2, detailVersion: 2, detailSource: 'coach', location: session.location || null,
           session: {
             startedAt: session.startedAt, endedAt: new Date(endedAtMs).toISOString(), minutes, rating: session.rating || null,
-            failedSets: items.reduce((n, item) => n + item.doneSets.filter(s => s.failed).length, 0),
+            failedSets: items.reduce((n, item) => n + item.doneSets.filter(s => s.failed || setMissedTarget(s)).length, 0),
             skippedToday: (session.skippedToday || []).slice(0, 30),
             ...(session.plan ? { plan: session.plan } : {}),
           },
@@ -545,7 +596,7 @@
             name: item.name, key: item.key, kind: 'strength', targets: item.targets, source: 'coach', equipment: item.equipment, input: item.input,
             // 계획했던 세트 수(체크 안 한 세트 포함). 일부러 덜 한 날을 다음 무게 판단에서 '실패'로 보지 않게 쓴다.
             plannedSets: item.sets.length,
-            sets: item.doneSets.map(s => ({ weight: item.input === 'hold' ? null : (s.weight ?? null), unit: 'kg', reps: item.input === 'hold' ? null : (s.reps ?? null), seconds: item.input === 'hold' ? (s.seconds ?? null) : null, ...(s.failed ? { failed: true } : {}) })),
+            sets: item.doneSets.map(s => ({ weight: item.input === 'hold' ? null : (s.weight ?? null), unit: 'kg', reps: item.input === 'hold' ? null : (s.reps ?? null), seconds: item.input === 'hold' ? (s.seconds ?? null) : null, ...(s.failed || setMissedTarget(s) ? { failed: true } : {}), ...(s.target ? { target: s.target } : {}) })),
           })),
         },
       };
@@ -563,7 +614,7 @@
           return {
             key: item.key || ('custom:' + item.name), name: item.name, equipment: item.equipment || entry?.equipment || 'machine',
             targets: item.targets || entry?.targets || [], input: item.input || exerciseInputKind(entry), restSec: restSecondsFor(entry || { key: item.key }), last: null,
-            sets: (item.sets || []).map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, done: true, failed: !!s.failed })),
+            sets: (item.sets || []).map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, done: true, failed: !!s.failed && !s.target, ...(s.target ? { target: s.target } : {}) })),
           };
         }),
       };
@@ -662,6 +713,7 @@
       if (alcohol) { change = 'hold'; reason = '어제 음주 · 무게 유지, 세트 1개 줄임'; }
       else if (hardTwice) { change = 'down'; reason = '"힘들었어요" 두 번 연속 · 약 10% 낮춤'; }
       else if (!last.coach) { reason = '지난번 그대로(예전 기록이라 평가 없음)'; }
+      else if (last.missed) { reason = '지난번 목표를 못 채운 세트가 있어 유지'; }
       else if (last.failed) { reason = '지난번 실패 세트가 있어 유지'; }
       else if (last.plannedSets != null && last.sets.length < last.plannedSets) { reason = '지난번 덜 해서 유지'; }
       else if (last.rating === 'hard') { reason = '지난번 힘들었어요 · 유지'; }
@@ -2714,7 +2766,9 @@
         const t = setTimeout(() => setFocusId(null), 1900);
         return () => { clearTimeout(t); if (fallback) clearTimeout(fallback); };
       }, [focusId]);
-      const focusWrap = (r, el) => <div key={r.id} data-routine-focus={r.id} className={focusId === r.id ? 'rt-focus' : ''}>{el}</div>;
+      // ★ v0.6.9 습관 사이 연한 선: 시간대 머리줄(전체 폭)과 헷갈리지 않게 이름 위치부터 시작한다.
+      const divider = (i, tone = 'bg-gray-200') => i > 0 ? <div className={`ml-12 h-px ${tone}`} data-routine-divider></div> : null;
+      const focusWrap = (r, el, line) => <div key={r.id}>{line}<div data-routine-focus={r.id} className={focusId === r.id ? 'rt-focus' : ''}>{el}</div></div>;
       return (
         <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100" data-today-routines>
           <div className="flex items-center justify-between gap-2 mb-2">
@@ -2741,7 +2795,7 @@
               {comeback.length > 0 && (
                 <div className="bg-amber-50 rounded-2xl px-3 py-1" data-routine-comeback-group>
                   <p className="text-[11px] font-bold text-amber-700 mt-1">↺ 두 번 연속 놓치지 않기</p>
-                  {comeback.map(r => focusWrap(r, <RoutineRow {...rowProps(r)} faded={false} comeback />))}
+                  {comeback.map((r, i) => focusWrap(r, <RoutineRow {...rowProps(r)} faded={false} comeback />, divider(i, 'bg-amber-200')))}
                 </div>
               )}
               {groups.map(group => {
@@ -2753,7 +2807,7 @@
                       <span className="shrink-0">{group.label}{group.now ? ' · 지금' : group.past ? ' · 지난 시간대' : ''}</span>
                       <span className={`flex-1 h-px ${group.now ? 'bg-emerald-200' : 'bg-gray-200'}`}></span>
                     </p>
-                    {open.map(r => focusWrap(r, <RoutineRow {...rowProps(r)} faded={group.past} />))}
+                    {open.map((r, i) => focusWrap(r, <RoutineRow {...rowProps(r)} faded={group.past} />, divider(i)))}
                   </div>
                 );
               })}
@@ -2762,10 +2816,13 @@
                   <button type="button" onClick={() => setShowDone(!showDone)} className="text-[11px] font-bold text-gray-400">
                     {showDone ? '마친 습관 접기 ▲' : `마친 습관 ${finished.length}개 보기 ▼`}
                   </button>
-                  {showDone && finished.map(r => (
-                    <RoutineRow key={r.id} {...rowProps(r)} leaving={undefined} faded={false}
-                      onTap={isPairRoutine(r) && r.kind !== 'count' ? () => actions.choose(r, date, 'done') : () => actions.tap(r, date)}
-                      onChoose={(c) => actions.choose(r, date, c)} />
+                  {showDone && finished.map((r, i) => (
+                    <div key={r.id}>
+                      {divider(i)}
+                      <RoutineRow {...rowProps(r)} leaving={undefined} faded={false}
+                        onTap={isPairRoutine(r) && r.kind !== 'count' ? () => actions.choose(r, date, 'done') : () => actions.tap(r, date)}
+                        onChoose={(c) => actions.choose(r, date, c)} />
+                    </div>
                   ))}
                 </div>
               )}
@@ -3357,11 +3414,28 @@
       const [alternatives, setAlternatives] = useState(null); // { part, keys }
       const [searchOpen, setSearchOpen] = useState(false);
       const [query, setQuery] = useState('');
+      const [searchPart, setSearchPart] = useState('all'); // ★ v0.6.9 종목 찾기: 부위
+      const [openParts, setOpenParts] = useState({}); // ★ v0.6.9 종목 고르기: 부위별 펴기(안 정했으면 고른 종목이 있는 부위만)
+      const [movedKey, setMovedKey] = useState(null); // ★ v0.6.9 방금 옮긴 종목(잠깐 반짝임)
+      // ★ v0.7.0 쉬는 시간 크기: 전체 화면(기본) / 작게. 이 기기에 기억한다.
+      const [restSmall, setRestSmall] = useState(() => { try { return localStorage.getItem('workoutRestSize') === 'small'; } catch { return false; } });
+      const changeRestSize = (small) => { setRestSmall(small); try { localStorage.setItem('workoutRestSize', small ? 'small' : 'full'); } catch { /* 기억 못 해도 동작 */ } };
+      const moveAnchorRef = useRef(null); // { index, dir, top } 누른 화살표의 화면 위치
       const [undo, setUndo] = useState(null); // { key, place } 장소 목록 자동 추가 되돌리기
       const [confirmCancel, setConfirmCancel] = useState(false);
       const [duplicates, setDuplicates] = useState(0);
       const [saving, setSaving] = useState(false);
       useEffect(() => { const id = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(id); }, []);
+      // ★ v0.6.9 종목을 옮기면 누른 화살표가 손가락 아래에 그대로 있도록 화면을 맞춘다(계속 눌러 여러 칸 이동).
+      React.useLayoutEffect(() => {
+        const a = moveAnchorRef.current;
+        if (!a) return;
+        moveAnchorRef.current = null;
+        if (a.top == null) return;
+        const btn = document.querySelector(`[data-session-index="${a.index}"] [data-move="${a.dir}"]`);
+        if (btn) window.scrollBy(0, btn.getBoundingClientRect().top - a.top);
+      }, [session.items]);
+      useEffect(() => { if (!movedKey) return; const id = setTimeout(() => setMovedKey(null), 1300); return () => clearTimeout(id); }, [movedKey, session.items]);
       useEffect(() => { if (!undo) return; const id = setTimeout(() => setUndo(null), 6000); return () => clearTimeout(id); }, [undo]);
       useEffect(() => {
         if (session.stage !== 'finish') return;
@@ -3384,21 +3458,26 @@
       const update = (fn) => setSession(s => fn(s));
       const updateItem = (idx, fn) => update(s => ({ ...s, items: s.items.map((it, i) => i === idx ? fn(it) : it) }));
       const updateSet = (idx, setIdx, patch) => updateItem(idx, it => {
-        const sets = it.sets.map((st, j) => j === setIdx ? { ...st, ...patch } : st);
-        // 처음 하는 종목: 첫 값을 아직 비어 있는 아래 세트에 복사한다.
+        const sets = it.sets.map((st, j) => j === setIdx ? { ...st, ...patch, auto: false, lowered: false } : st);
+        // 처음 하는 종목: 첫 값을 아직 비어 있는 아래 세트에 복사한다. ★ v0.7.0 복사한 세트(auto)는 첫 세트를 체크할 때까지 계속 따라 바뀐다.
         const edited = sets[setIdx];
         if (setHasValue(it, edited)) {
           for (let j = setIdx + 1; j < sets.length; j++) {
-            if (!setHasValue(it, sets[j]) && !sets[j].done) sets[j] = { ...sets[j], weight: edited.weight, reps: edited.reps, seconds: edited.seconds };
+            if ((!setHasValue(it, sets[j]) || sets[j].auto) && !sets[j].done) sets[j] = { ...sets[j], weight: edited.weight, reps: edited.reps, seconds: edited.seconds, auto: true };
           }
         }
         return { ...it, sets };
       });
       const sameForRest = (idx, setIdx) => updateItem(idx, it => {
         const src = it.sets[setIdx];
-        return { ...it, sets: it.sets.map((st, j) => j > setIdx && !st.done ? { ...st, weight: src.weight, reps: src.reps, seconds: src.seconds } : st) };
+        return { ...it, sets: it.sets.map((st, j) => j > setIdx && !st.done ? { ...st, weight: src.weight, reps: src.reps, seconds: src.seconds, auto: false, lowered: false } : st) };
       });
-      const startRest = (item) => update(s => ({ ...s, rest: { endsAt: Date.now() + item.restSec * 1000, total: item.restSec, notified: false } }));
+      // ★ v0.7.0 기록을 고치는 중이거나 남은 세트가 없으면 쉬는 시간을 시작하지 않는다.
+      const startRest = (idx, setIdx) => update(s => {
+        const item = s.items[idx];
+        if (!item || s.editLogId || !nextSessionSet(s.items, idx)) return { ...s, rest: null };
+        return { ...s, rest: { endsAt: Date.now() + item.restSec * 1000, total: item.restSec, notified: false, from: { key: item.key, set: setIdx } } };
+      });
       // 쉬는 중 ±10초(이번 한 번만). 줄여서 남은 시간이 없으면 지금 끝난 것으로 한다.
       const adjustRest = (deltaSec) => update(s => {
         if (!s.rest) return s;
@@ -3426,8 +3505,10 @@
         const st = item.sets[setIdx];
         if (!setHasValue(item, st)) { setEditing({ item: idx, set: setIdx }); return; }
         unlockWorkoutAudio();
-        updateSet(idx, setIdx, { done: !st.done });
-        if (!st.done) startRest(item);
+        if (st.done) { updateItem(idx, it => ({ ...it, lowerUndo: null, sets: it.sets.map((x, j) => j === setIdx ? { ...x, done: false } : x) })); return; }
+        updateItem(idx, it => completeSessionSet(it, setIdx));
+        setEditing(e => e && e.item === idx && e.set === setIdx ? null : e); // ★ v0.6.9 ✓ 하면 입력창을 닫는다
+        startRest(idx, setIdx);
       };
       const entryFor = (key) => byKey.get(key);
       const lastLine = (key) => {
@@ -3451,10 +3532,27 @@
         const entry = entryFor(key);
         if (!entry) return;
         if (session.stage === 'pick') update(s => ({ ...s, picked: [...(s.picked || []), key] }));
-        else update(s => ({ ...s, items: [...s.items, makeSessionItem(entry, plannedSetsFrom(history, entry, s.location), places)] }));
+        else update(s => {
+          // ★ v0.6.9 오늘 뺐던 종목이면 빼기 전 세트(한 것 포함)를 그대로 되살린다.
+          const before = (s.removedItems || []).filter(it => it.key === key).pop();
+          return {
+            ...s, items: [...s.items, before || makeSessionItem(entry, plannedSetsFrom(history, entry, s.location), places)],
+            removedItems: (s.removedItems || []).filter(it => it.key !== key), skippedToday: (s.skippedToday || []).filter(k => k !== key),
+          };
+        });
         addToPlace(key);
-        setSearchOpen(false); setQuery(''); setAlternatives(null);
+        setSearchOpen(false); setQuery(''); setSearchPart('all'); setAlternatives(null);
       };
+      // ★ v0.6.9 종목 찾기: 지금 하는 종목만 빼고 보여준다(시작 전에 고른 목록은 고르는 화면에서만 뺀다. 운동 중 뺀 종목이 안 나오던 문제).
+      const searchExclude = session.stage === 'pick' ? (session.picked || []) : sessionKeys;
+      const removedKeys = session.stage === 'pick' ? [] : [...new Set([...(session.removedItems || []).map(it => it.key), ...(session.skippedToday || [])])].filter(k => !sessionKeys.includes(k) && entryFor(k));
+      const searchFound = searchOpen ? searchExerciseLibrary(library, query, searchExclude)
+        .filter(e => searchPart === 'all' || String(e.targets?.[0] || '').split('.')[0] === searchPart) : [];
+      const searchSections = [
+        { key: 'place', label: `${WORKOUT_PLACE_LABELS[session.location]} 종목`, items: searchFound.filter(e => placeKeys.includes(e.key)) },
+        { key: 'other', label: '그 밖의 종목', items: searchFound.filter(e => !placeKeys.includes(e.key)) },
+      ].filter(x => x.items.length);
+      const closeSearch = () => { setSearchOpen(false); setQuery(''); setSearchPart('all'); };
       const nameButton = (key, name) => {
         const entry = entryFor(key);
         return entry && !entry.custom ? (
@@ -3465,18 +3563,36 @@
       const searchPanel = (
         <div className="bg-white rounded-3xl p-4 shadow-sm" data-session-search>
           <div className="flex gap-2 mb-3">
-            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="종목 이름 (예: 레그 컬, 케틀)" autoFocus
-              className="flex-1 min-w-0 border border-gray-200 rounded-xl px-3 py-2 text-sm" />
-            <button type="button" onClick={() => { setSearchOpen(false); setQuery(''); }} className="text-sm font-bold text-gray-500 px-2">닫기</button>
+            <input value={query} onChange={e => setQuery(e.target.value)} placeholder="종목 이름 (예: 레그 컬, 케틀)"
+              className="flex-1 min-w-0 border border-gray-200 rounded-xl px-3 py-2 text-base" />
+            <button type="button" onClick={closeSearch} className="text-sm font-bold text-gray-500 px-2">닫기</button>
           </div>
-          <div className="space-y-2 max-h-72 overflow-y-auto">
-            {searchExerciseLibrary(library, query, [...sessionKeys, ...(session.picked || [])]).slice(0, 30).map(e => (
+          {removedKeys.length > 0 && (
+            <div className="bg-amber-50 rounded-2xl p-3 mb-3" data-removed-items>
+              <p className="text-xs font-bold text-amber-900 mb-1.5">오늘 뺀 종목</p>
+              <div className="flex flex-wrap gap-1.5">
+                {removedKeys.map(k => <button key={k} type="button" onClick={() => addExercise(k)} data-readd={k} className="text-xs font-bold text-amber-900 bg-white border border-amber-300 px-2.5 py-2 rounded-lg">↺ {placeExerciseName(k, byKey)} 다시 넣기</button>)}
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-7 gap-1 mb-3" data-search-parts>
+            {[{ key: 'all', label: '전체' }, ...EXERCISE_PARTS].map(p => (
+              <button key={p.key} type="button" onClick={() => setSearchPart(p.key)} aria-pressed={searchPart === p.key} data-search-part={p.key}
+                className={`text-xs font-bold px-0 py-2.5 rounded-lg border ${searchPart === p.key ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{p.label}</button>
+            ))}
+          </div>
+          <div className="space-y-2 max-h-[50vh] overflow-y-auto">
+            {searchSections.length === 0 && <p className="text-sm text-gray-400 py-2">찾는 종목이 없어요.</p>}
+            {searchSections.map(sec => <React.Fragment key={sec.key}>
+            <p className="text-xs font-bold text-gray-500 pt-1" data-search-section={sec.key}>{sec.label} {sec.items.length}</p>
+            {sec.items.map(e => (
               <div key={e.key} className="flex items-center justify-between gap-2 text-sm" data-session-search-result={e.key}>
                 <ExerciseThumb entry={e} library={library} />
                 <span className="min-w-0 flex-1">{nameButton(e.key, e.name)}<span className="text-[11px] text-gray-400 ml-1.5">{shortTargetLabels(e).join('·')} · {library.equipmentLabels?.[e.equipment]}</span></span>
                 <button type="button" onClick={() => addExercise(e.key)} className="shrink-0 text-xs font-bold text-white bg-green-600 px-2.5 py-1.5 rounded-lg">넣기</button>
               </div>
             ))}
+            </React.Fragment>)}
           </div>
           <p className="text-[11px] text-gray-400 mt-2">{WORKOUT_PLACE_LABELS[session.location]} 목록에 없는 종목은 넣으면 목록에도 추가돼요.</p>
         </div>
@@ -3513,7 +3629,7 @@
             if (!entry) return null;
             const last = pickLastSets(history, entry, session.location);
             const base = makeSessionItem(entry, last, places);
-            return { ...base, sets: r.sets.map(x => ({ ...emptySet(), weight: x.weight ?? null, reps: x.reps ?? null, seconds: x.seconds ?? null })), change: r.change, reason: r.reason, supplement: !!r.supplement };
+            return { ...base, sets: r.sets.map(x => ({ ...emptySet(), weight: x.weight ?? null, reps: x.reps ?? null, seconds: x.seconds ?? null, target: setTargetOf(x) })), change: r.change, reason: r.reason, supplement: !!r.supplement };
           }).filter(Boolean);
           setSession(s => ({
             ...s, stage: 'run', startedAt: d.toISOString(),
@@ -3722,6 +3838,10 @@
           );
         };
         const listKeys = [...new Set([...placeKeys, ...picked])];
+        const partGroups = groupExercisesByPart(listKeys, k => entryFor(k));
+        const pickedIn = (g) => g.items.filter(k => picked.includes(k)).length;
+        const partOpen = (g) => openParts[g.key] ?? pickedIn(g) > 0;
+        const allPartsOpen = partGroups.every(partOpen);
         const start = () => {
           const d = new Date();
           setSession(s => ({
@@ -3766,17 +3886,26 @@
               </div>
             )}
             <div className="bg-white rounded-3xl p-4 shadow-sm space-y-2" data-pick-list>
-              <h3 className="font-bold text-gray-800">{WORKOUT_PLACE_LABELS[session.location]} 종목에서 고르기</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-gray-800">{WORKOUT_PLACE_LABELS[session.location]} 종목에서 고르기</h3>
+                {partGroups.length > 1 && <button type="button" onClick={() => setOpenParts(Object.fromEntries(partGroups.map(g => [g.key, !allPartsOpen])))} data-pick-toggle-all
+                  className="shrink-0 text-xs font-bold px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-600">{allPartsOpen ? '모두 접기' : '모두 펴기'}</button>}
+              </div>
               {listKeys.length === 0 && <p className="text-sm text-gray-400 py-2">{WORKOUT_PLACE_LABELS[session.location]} 목록이 비어 있어요. 아래에서 종목을 찾아 넣으세요.</p>}
-              {groupExercisesByPart(listKeys, k => entryFor(k)).map(g => (
-                <div key={g.key} data-pick-group={g.key}>
-                  <p className="text-xs font-bold text-gray-500 mt-2 mb-1">{g.label}</p>
-                  <div className="space-y-1">
+              {partGroups.map(g => (
+                <div key={g.key} data-pick-group={g.key} className="border border-gray-100 rounded-2xl overflow-hidden">
+                  <button type="button" onClick={() => setOpenParts(o => ({ ...o, [g.key]: !partOpen(g) }))} aria-expanded={partOpen(g)} data-pick-group-toggle={g.key}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-3 bg-gray-50 text-left">
+                    <span className="text-sm font-bold text-gray-700">{g.label} <span className="text-xs font-normal text-gray-500">{g.items.length}종목</span>
+                      {pickedIn(g) > 0 && <span className="ml-1.5 text-xs font-bold text-green-700">· {pickedIn(g)}개 고름</span>}</span>
+                    <span className="text-xs text-gray-400" aria-hidden="true">{partOpen(g) ? '▲' : '▼'}</span>
+                  </button>
+                  {partOpen(g) && <div className="space-y-1 p-1.5">
                     {g.items.map(key => {
                       const on = picked.includes(key);
                       return (
                         <div key={key} className={`flex items-center gap-2 rounded-xl px-2 py-1.5 ${on ? 'bg-green-50' : ''}`} data-pick-row={key}>
-                          <button type="button" onClick={() => toggle(key)} aria-label={`${placeExerciseName(key, byKey)} ${on ? '빼기' : '고르기'}`}
+                          <button type="button" onClick={() => { setOpenParts(o => ({ ...o, [g.key]: true })); toggle(key); }} aria-label={`${placeExerciseName(key, byKey)} ${on ? '빼기' : '고르기'}`}
                             className={`w-6 h-6 shrink-0 rounded-md border-2 flex items-center justify-center text-xs font-bold ${on ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-transparent'}`}>✓</button>
                           <ExerciseThumb entry={entryFor(key)} library={library} />
                           <span className="min-w-0 flex-1 text-sm">
@@ -3786,7 +3915,7 @@
                         </div>
                       );
                     })}
-                  </div>
+                  </div>}
                 </div>
               ))}
             </div>
@@ -3858,32 +3987,99 @@
       const totalCount = session.items.reduce((n, it) => n + it.sets.length, 0);
       const removeItem = (idx, forever) => {
         const item = session.items[idx];
-        update(s => ({ ...s, items: s.items.filter((_, i) => i !== idx), skippedToday: forever ? (s.skippedToday || []) : [...(s.skippedToday || []), item.key] }));
+        update(s => ({ ...s, items: s.items.filter((_, i) => i !== idx), removedItems: [...(s.removedItems || []).filter(it => it.key !== item.key), item], skippedToday: forever ? (s.skippedToday || []) : [...(s.skippedToday || []), item.key] }));
         if (forever) onSavePlaces({ ...places, [session.location]: placeKeys.filter(k => k !== item.key) });
-        setRemoving(null); setEditing(null);
+        setRemoving(null); setEditing(null); setRestEditing(null);
         const part = String(item.targets?.[0] || '').split('.')[0];
         const skip = new Set([...sessionKeys, ...(session.skippedToday || []), item.key]);
         const keys = placeKeys.filter(k => !skip.has(k) && String(entryFor(k)?.targets?.[0] || '').split('.')[0] === part).slice(0, 3);
         setAlternatives({ part: EXERCISE_PARTS.find(p => p.key === part)?.label || '', keys });
       };
-      const move = (idx, dir) => update(s => {
-        const items = [...s.items]; const j = idx + dir;
-        if (j < 0 || j >= items.length) return s;
-        [items[idx], items[j]] = [items[j], items[idx]];
-        return { ...s, items };
-      });
+      const move = (idx, dir, button) => {
+        const j = idx + dir;
+        if (j < 0 || j >= session.items.length) return;
+        moveAnchorRef.current = { index: j, dir, top: button ? button.getBoundingClientRect().top : null };
+        setMovedKey(session.items[idx].key);
+        // 열어 둔 입력창·쉬는 시간·빼기 메뉴는 종목을 따라간다.
+        const follow = (i) => i === idx ? j : i === j ? idx : i;
+        setEditing(e => e ? { ...e, item: follow(e.item) } : e);
+        setRestEditing(r => r == null ? r : follow(r));
+        setRemoving(r => r == null ? r : follow(r));
+        update(s => {
+          const items = [...s.items];
+          [items[idx], items[j]] = [items[j], items[idx]];
+          return { ...s, items };
+        });
+      };
+      // 같은 종목이 두 번 있어도 겹치지 않고, 순서가 바뀌어도 유지되는 이름
+      const itemKey = (idx) => `${session.items[idx].key}:${session.items.slice(0, idx).filter(it => it.key === session.items[idx].key).length}`;
       const stepper = (label, value, step, unit, onChange) => (
         <div className="flex items-center gap-1.5">
-          <span className="text-xs text-gray-500 w-8 shrink-0">{label}</span>
-          <button type="button" onClick={() => onChange(Math.max(0, roundWeight((Number(value) || 0) - step)))} className="w-11 h-10 rounded-lg bg-gray-100 font-bold text-gray-700">−{step}</button>
+          <span className="text-xs font-bold text-gray-700 w-8 shrink-0">{label}</span>
+          <button type="button" onClick={() => onChange(Math.max(0, roundWeight((Number(value) || 0) - step)))} aria-label={`${label} ${step} 줄이기`} data-step="minus" className="w-12 h-11 shrink-0 rounded-xl bg-white border-2 border-green-500 shadow font-bold text-sm text-green-700 active:bg-green-100 active:scale-95">−{step}</button>
           <input type="number" inputMode="decimal" value={value ?? ''} onChange={e => onChange(e.target.value === '' ? null : Math.max(0, Number(e.target.value)))}
-            className="w-16 h-10 text-center border border-gray-200 rounded-lg font-bold" />
-          <button type="button" onClick={() => onChange(roundWeight((Number(value) || 0) + step))} className="w-11 h-10 rounded-lg bg-gray-100 font-bold text-gray-700">+{step}</button>
+            aria-label={label} className="w-16 h-11 min-w-0 text-center text-base bg-white border border-gray-300 rounded-lg font-bold" />
+          <button type="button" onClick={() => onChange(roundWeight((Number(value) || 0) + step))} aria-label={`${label} ${step} 늘리기`} data-step="plus" className="w-12 h-11 shrink-0 rounded-xl bg-white border-2 border-green-500 shadow font-bold text-sm text-green-700 active:bg-green-100 active:scale-95">+{step}</button>
           <span className="text-xs text-gray-500">{unit}</span>
         </div>
       );
+      const lowerUndoBox = (item, idx) => (
+        <div className="bg-blue-50 border border-blue-200 rounded-xl px-3 py-2 mb-2 flex items-center justify-between gap-2" data-lower-undo>
+          <span className="text-xs font-bold text-blue-900">남은 {item.lowerUndo.sets.length}세트도 {item.lowerUndo.weight}kg으로 낮췄어요</span>
+          <button type="button" onClick={() => updateItem(idx, undoLoweredSets)} className="shrink-0 text-xs font-bold text-blue-700 bg-white border border-blue-300 px-2.5 py-1.5 rounded-lg">되돌리기</button>
+        </div>
+      );
+      // ★ v0.7.0 쉬는 시간: 방금 한 세트(횟수 고치기)와 다음 세트
+      const restFromIdx = session.rest?.from ? session.items.findIndex(it => it.key === session.rest.from.key) : -1;
+      const restItem = restFromIdx >= 0 ? session.items[restFromIdx] : null;
+      const restSet = restItem?.sets[session.rest.from.set] || null;
+      const restNext = restLeft > 0 ? nextSessionSet(session.items, restFromIdx) : null;
+      const restField = restItem?.input === 'hold' ? 'seconds' : 'reps';
+      const restStep = restField === 'seconds' ? 5 : 1;
+      const restUnit = restField === 'seconds' ? '초' : '회';
+      const skipRest = () => update(s => ({ ...s, rest: null }));
+      const restPercent = Math.min(100, (restLeft / (session.rest?.total || 60)) * 100);
+      const restScreen = restLeft > 0 && !restSmall && ReactDOM.createPortal(
+        <div className="fixed inset-0 z-[95] bg-gray-900 text-white overflow-y-auto" role="dialog" aria-label="쉬는 시간" data-rest-screen>
+          <div className="min-h-full max-w-lg mx-auto flex flex-col justify-between gap-5 px-5 pt-[calc(env(safe-area-inset-top)+16px)] pb-[calc(env(safe-area-inset-bottom)+20px)]">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold text-gray-300">쉬는 시간 · 세트 {doneCount}/{totalCount}</span>
+              <button type="button" onClick={() => changeRestSize(true)} data-rest-small className="text-sm font-bold bg-gray-700 px-3.5 py-2.5 rounded-xl">작게 보기</button>
+            </div>
+            <div className="text-center">
+              <p className="text-8xl font-extrabold tabular-nums leading-none text-green-400" data-rest-clock>{formatClock(restLeft)}</p>
+              <div className="h-3 bg-gray-700 rounded-full overflow-hidden mt-5"><div className="h-full bg-green-500 transition-all" style={{ width: `${restPercent}%` }}></div></div>
+              <div className="grid grid-cols-3 gap-2 mt-5">
+                <button type="button" onClick={() => adjustRest(-10)} data-rest-minus className="py-3.5 rounded-2xl bg-gray-700 font-bold">−10초</button>
+                <button type="button" onClick={() => adjustRest(10)} data-rest-plus className="py-3.5 rounded-2xl bg-gray-700 font-bold">+10초</button>
+                <button type="button" onClick={skipRest} data-rest-skip className="py-3.5 rounded-2xl bg-green-600 font-bold">건너뛰기</button>
+              </div>
+            </div>
+            {restNext && (
+              <div className="bg-gray-800 border border-gray-600 rounded-2xl p-4" data-rest-next>
+                <p className="text-xs font-bold text-gray-400">다음</p>
+                <p className="text-lg font-bold mt-0.5">{session.items[restNext.item].name}</p>
+                <p className="text-2xl font-extrabold text-green-300 mt-0.5">{formatSessionSet(session.items[restNext.item], session.items[restNext.item].sets[restNext.set]) || '무게·횟수 정하기'} <span className="text-sm font-bold text-gray-400">{restNext.set + 1}/{session.items[restNext.item].sets.length}세트</span></p>
+              </div>
+            )}
+            {restItem?.lowerUndo && lowerUndoBox(restItem, restFromIdx)}
+            {restSet?.done && restSet[restField] != null && (
+              <div className="bg-gray-800 border border-gray-600 rounded-2xl p-4" data-rest-fix>
+                <p className="text-xs font-bold text-gray-400">방금 한 세트{setMissedTarget(restSet) ? <span className="text-amber-400"> · 목표 {formatSessionSet(restItem, restSet.target)}</span> : null}</p>
+                <div className="flex items-center justify-between gap-3 mt-1.5">
+                  <span className="text-sm font-bold">{restItem.name}<span className="block text-base">{formatSessionSet(restItem, restSet)}</span></span>
+                  <span className="flex gap-2 shrink-0">
+                    <button type="button" aria-label={`방금 한 세트 ${restStep}${restUnit} 줄이기`} onClick={() => updateSet(restFromIdx, session.rest.from.set, { [restField]: Math.max(0, Number(restSet[restField]) - restStep) })} className="min-w-[56px] py-3 rounded-xl border-2 border-gray-500 bg-gray-700 font-bold">−{restStep}{restUnit}</button>
+                    <button type="button" aria-label={`방금 한 세트 ${restStep}${restUnit} 늘리기`} onClick={() => updateSet(restFromIdx, session.rest.from.set, { [restField]: Number(restSet[restField]) + restStep })} className="min-w-[56px] py-3 rounded-xl border-2 border-gray-500 bg-gray-700 font-bold">+{restStep}{restUnit}</button>
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>, document.body);
       return (
-        <div className={`p-4 space-y-3 animate-fade-in ${restLeft > 0 ? 'pb-28' : 'pb-8'}`} data-workout-run>
+        <div className={`p-4 space-y-3 animate-fade-in ${restLeft > 0 && restSmall ? 'pb-40' : 'pb-8'}`} data-workout-run>
+          {restScreen}
           {session.plan?.comment && (
             <div className="bg-green-50 border border-green-200 rounded-2xl px-4 py-3 text-sm text-green-900 leading-relaxed" data-coach-comment>🗣 {session.plan.comment}</div>
           )}
@@ -3896,17 +4092,22 @@
                 <span className="text-xs font-bold text-green-700">세트 {doneCount}/{totalCount}</span>
               </span>
             </div>
-            {restLeft > 0 && (
-              // 쉬는 시간은 화면을 내려도 보이도록 아래쪽에 띄운다(+ 버튼 위).
-              <div className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom)+136px)] z-40 max-w-lg mx-auto bg-white rounded-2xl shadow-xl border border-green-100 px-3 py-2.5 flex items-center gap-2" data-rest-timer>
-                <span className="text-xs font-bold text-gray-500 shrink-0">쉬는 시간</span>
-                <div className="flex-1 h-2 bg-gray-100 rounded-full overflow-hidden">
-                  <div className="h-full bg-green-500 transition-all" style={{ width: `${Math.min(100, (restLeft / (session.rest.total || 60)) * 100)}%` }}></div>
+            {restLeft > 0 && restSmall && (
+              // 작게 보기: 화면을 내려도 보이도록 아래쪽에 띄운다(+ 버튼 위). 배경과 구분되게 진한 초록.
+              <div className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom)+136px)] z-40 max-w-lg mx-auto bg-green-800 text-white rounded-2xl shadow-2xl ring-2 ring-white px-3 py-2.5 space-y-2" data-rest-timer>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold shrink-0">쉬는 시간</span>
+                  <div className="flex-1 h-2.5 bg-green-950 rounded-full overflow-hidden">
+                    <div className="h-full bg-green-300 transition-all" style={{ width: `${restPercent}%` }}></div>
+                  </div>
+                  <span className="text-xl font-extrabold w-14 text-right tabular-nums">{formatClock(restLeft)}</span>
                 </div>
-                <span className="text-sm font-extrabold text-green-700 w-12 text-right">{formatClock(restLeft)}</span>
-                <button type="button" onClick={() => adjustRest(-10)} data-rest-minus className="text-xs font-bold text-gray-600 bg-gray-100 px-2 py-1 rounded-lg">−10초</button>
-                <button type="button" onClick={() => adjustRest(10)} data-rest-plus className="text-xs font-bold text-gray-600 bg-gray-100 px-2 py-1 rounded-lg">+10초</button>
-                <button type="button" onClick={() => update(s => ({ ...s, rest: null }))} className="text-xs font-bold text-gray-600 bg-gray-100 px-2 py-1 rounded-lg">건너뛰기</button>
+                <div className="grid grid-cols-4 gap-1.5">
+                  <button type="button" onClick={() => adjustRest(-10)} data-rest-minus className="text-xs font-bold bg-green-700 py-2 rounded-lg">−10초</button>
+                  <button type="button" onClick={() => adjustRest(10)} data-rest-plus className="text-xs font-bold bg-green-700 py-2 rounded-lg">+10초</button>
+                  <button type="button" onClick={skipRest} data-rest-skip className="text-xs font-bold bg-green-700 py-2 rounded-lg">건너뛰기</button>
+                  <button type="button" onClick={() => changeRestSize(false)} data-rest-full className="text-xs font-bold bg-white text-green-800 py-2 rounded-lg">크게 보기</button>
+                </div>
               </div>
             )}
           </div>
@@ -3925,7 +4126,7 @@
             </div>
           )}
           {session.items.map((item, idx) => (
-            <div key={item.key + idx} className="bg-white rounded-3xl p-4 shadow-sm" data-session-item={item.key}>
+            <div key={itemKey(idx)} className={`bg-white rounded-3xl p-4 shadow-sm ${movedKey === item.key ? 'wk-moved' : ''}`} data-session-item={item.key} data-session-index={idx}>
               <div className="flex items-start justify-between gap-2 mb-2">
                 <div className="min-w-0 text-sm">
                   {item.supplement ? <span className="text-[11px] font-bold text-amber-700 mr-1">+ 보충</span> : null}{nameButton(item.key, item.name)}
@@ -3939,9 +4140,9 @@
                   </button>
                 </div>
                 <div className="flex gap-1 shrink-0">
-                  <button type="button" onClick={() => move(idx, -1)} aria-label="위로" className="w-7 h-7 rounded-lg bg-gray-50 text-gray-500 text-xs">↑</button>
-                  <button type="button" onClick={() => move(idx, 1)} aria-label="아래로" className="w-7 h-7 rounded-lg bg-gray-50 text-gray-500 text-xs">↓</button>
-                  <button type="button" onClick={() => setRemoving(removing === idx ? null : idx)} className="h-7 px-2 rounded-lg bg-gray-50 text-gray-500 text-xs font-bold">빼기</button>
+                  <button type="button" onClick={e => move(idx, -1, e.currentTarget)} disabled={idx === 0} aria-label="위로" data-move="-1" className="w-9 h-9 rounded-lg bg-white border border-gray-200 text-gray-600 text-sm shadow-sm disabled:opacity-30">↑</button>
+                  <button type="button" onClick={e => move(idx, 1, e.currentTarget)} disabled={idx === session.items.length - 1} aria-label="아래로" data-move="1" className="w-9 h-9 rounded-lg bg-white border border-gray-200 text-gray-600 text-sm shadow-sm disabled:opacity-30">↓</button>
+                  <button type="button" onClick={() => setRemoving(removing === idx ? null : idx)} className="h-9 px-2 rounded-lg bg-white border border-gray-200 text-gray-600 text-xs font-bold shadow-sm">빼기</button>
                 </div>
               </div>
               {restEditing === idx && (
@@ -3965,29 +4166,30 @@
                   <button type="button" onClick={() => setRemoving(null)} className="text-xs font-bold text-gray-400 px-2 py-1.5">취소</button>
                 </div>
               )}
+              {item.lowerUndo && lowerUndoBox(item, idx)}
               <div className="space-y-1.5">
                 {item.sets.map((st, j) => {
                   const isEditing = editing && editing.item === idx && editing.set === j;
                   const text = formatSessionSet(item, st);
                   return (
                     <div key={j} data-session-set={j}>
-                      <div className={`flex items-center gap-2 rounded-xl px-2 py-1.5 ${st.done ? 'bg-green-50' : 'bg-gray-50'}`}>
+                      <div className={`flex items-center gap-2 rounded-xl px-2 py-1.5 border ${isEditing ? 'bg-white border-green-500' : st.done ? 'bg-green-50 border-green-200' : 'bg-white border-gray-200'}`} data-set-row>
                         <span className="w-5 text-xs font-bold text-gray-400 text-center">{j + 1}</span>
                         <button type="button" onClick={() => setEditing(isEditing ? null : { item: idx, set: j })} data-set-value
-                          className={`flex-1 text-left font-bold ${text ? 'text-gray-800' : 'text-gray-400'}`}>
-                          {text || '입력'}{st.failed ? <span className="ml-1.5 text-[11px] text-red-500">실패</span> : null}
+                          className={`flex-1 min-h-[40px] text-left text-sm font-bold ${text ? 'text-gray-800' : 'text-gray-400'}`}>
+                          {text || '입력'}{setMissedTarget(st) ? <span className="ml-1.5 text-[11px] font-bold text-amber-600 whitespace-nowrap" data-set-target>/ 목표 {formatSessionSet(item, st.target)}</span> : st.failed ? <span className="ml-1.5 text-[11px] text-red-500">실패</span> : null}
                         </button>
                         <button type="button" onClick={() => toggleDone(idx, j)} aria-label={`${j + 1}세트 ${st.done ? '취소' : '완료'}`} data-set-done={st.done ? 'yes' : 'no'}
                           className={`w-10 h-10 rounded-full border-2 flex items-center justify-center text-lg font-bold ${st.done ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-gray-300'}`}>✓</button>
                       </div>
                       {isEditing && (
-                        <div className="mt-1.5 mb-2 bg-gray-50 rounded-xl p-3 space-y-2" data-set-editor>
+                        <div className="mt-1.5 mb-2 ml-3 bg-green-50 border-2 border-green-300 rounded-xl p-3 space-y-2" data-set-editor>
+                          <p className="text-xs font-bold text-green-800">{j + 1}세트 고치기{st.target ? <span className="font-normal"> · 목표 {formatSessionSet(item, st.target)} · 실제로 한 만큼 적으세요</span> : null}</p>
                           {item.input !== 'hold' && (item.input === 'weight' || item.key === 'weighted-pull-up') && stepper('무게', st.weight, WEIGHT_STEP, 'kg', v => updateSet(idx, j, { weight: v }))}
                           {item.input !== 'hold' && stepper('횟수', st.reps, 1, '회', v => updateSet(idx, j, { reps: v == null ? null : Math.round(v) }))}
                           {item.input === 'hold' && stepper('시간', st.seconds, 5, '초', v => updateSet(idx, j, { seconds: v == null ? null : Math.round(v) }))}
                           <div className="flex flex-wrap gap-1.5 pt-1">
-                            <button type="button" onClick={() => updateSet(idx, j, { failed: !st.failed })}
-                              className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border ${st.failed ? 'bg-red-50 text-red-600 border-red-200' : 'bg-white text-gray-600 border-gray-200'}`}>{st.failed ? '✓ ' : ''}실패(목표 못 채움)</button>
+                            {st.failed && <button type="button" onClick={() => updateSet(idx, j, { failed: false })} className="text-xs font-bold px-2.5 py-1.5 rounded-lg border bg-red-50 text-red-600 border-red-200">실패 표시 지우기</button>}
                             {j < item.sets.length - 1 && <button type="button" onClick={() => sameForRest(idx, j)} className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-white text-gray-600 border border-gray-200">남은 세트도 같게</button>}
                             <button type="button" onClick={() => { setEditing(null); if (!st.done && setHasValue(item, st)) toggleDone(idx, j); }}
                               className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-green-600 text-white">{st.done ? '닫기' : '했어요 ✓'}</button>

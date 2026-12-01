@@ -145,7 +145,7 @@ const checks = [
   ['last place remembered', /localStorage\.setItem\('workoutLastPlace', session\.location\)/],
   ['session kept on the phone per user', /'workoutSession:' \+ session\.user\.id/],
   ['rest alarm vibrates', /navigator\.vibrate\(\[200, 100, 200\]\)/],
-  ['sound unlocked on tap', /unlockWorkoutAudio\(\);\n\s*updateSet\(idx, setIdx, \{ done: !st\.done \}\)/],
+  ['sound unlocked on tap', /unlockWorkoutAudio\(\);\n\s*(updateSet\(idx, setIdx, \{ done: !st\.done \}\)|if \(st\.done\) \{ updateItem)/],
   ['screen kept on while running', /navigator\.wakeLock\.request\('screen'\)/],
   ['banner on other tabs', /workoutSession && activeTab !== 'workout' && <WorkoutBanner/],
   ['insert own row without AI', /sb\.from\('logs'\)\.insert\(\{ \.\.\.row, user_id: session\.user\.id \}\)/],
