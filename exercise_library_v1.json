@@ -579,6 +579,14 @@
       "easier": "달리기와 걷기를 번갈아", "harder": "인터벌 러닝"
     },
     {
+      "key": "treadmill-walking", "name": "트레드밀 걷기", "aliases": ["런닝머신 걷기", "러닝머신 걷기"],
+      "kind": "cardio", "equipment": "cardio_machine", "targets": [], "image": "Walking_Treadmill",
+      "summary": "실내 런닝머신에서 걷는 유산소 운동입니다. 경사를 올리면 무릎 부담을 크게 늘리지 않고 숨이 차요.",
+      "steps": ["천천히 걷는 속도로 3분쯤 시작합니다.", "대화는 할 수 있지만 숨이 조금 차는 속도로 올립니다.", "끝나기 전 3분은 속도와 경사를 내립니다."],
+      "mistakes": ["손잡이에 몸을 기대기"],
+      "easier": "경사 0%로 걷기", "harder": "경사 걷기, 빠르게 걷기"
+    },
+    {
       "key": "treadmill-running", "name": "트레드밀 러닝", "aliases": ["런닝머신", "트레드밀", "러닝머신"],
       "kind": "cardio", "equipment": "cardio_machine", "targets": [], "image": "Running_Treadmill",
       "summary": "실내 런닝머신에서 달리는 유산소 운동입니다. 날씨와 상관없이 할 수 있어요.",

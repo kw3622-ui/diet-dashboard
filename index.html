@@ -207,8 +207,11 @@
         item?.distanceKm != null ? `${item.distanceKm}km` : '',
         item?.paceSecPerKm != null ? formatPace(item.paceSecPerKm) : '',
         item?.avgHeartRate != null ? `${item.avgHeartRate}bpm` : '',
+        item?.incline != null ? `경사 ${item.incline}%` : '',
+        Array.isArray(item?.segments) && item.segments.length ? item.segments.map(x => `${x.minutes}분 ${x.level}단계`).join(', ') : (item?.level != null ? `${item.level}단계` : ''),
       ].filter(Boolean);
-      if (cardio.length && item?.minutes != null) cardio.splice(1, 0, `${item.minutes}분`);
+      if (cardio.length && item?.minutes != null) cardio.splice(item?.distanceKm != null || !item?.input ? 1 : 0, 0, `${item.minutes}분`);
+      else if (!cardio.length && item?.kind === 'cardio' && item?.input === 'cardio' && item?.minutes != null) cardio.push(`${item.minutes}분`);
       return { name: item?.name || '', text: sets.length ? sets.join(' · ') : cardio.join(' · ') };
     }).filter(line => line.name && line.text);
 
@@ -307,6 +310,12 @@
         const byKey = {};
         Object.entries(raw.restByKey).slice(0, MAX_PLACE_EXERCISES).forEach(([k, v]) => { if (k.length <= 60 && restSec(v) != null) byKey[k] = restSec(v); });
         if (Object.keys(byKey).length) out.restByKey = byKey;
+      }
+      // ★ v0.7.2 장소별 유산소 기구. 고른 적 없으면 모두 보여 준다.
+      if (raw.cardio && typeof raw.cardio === 'object' && !Array.isArray(raw.cardio)) {
+        const cardio = {};
+        ['company', 'apartment'].forEach(p => { if (Array.isArray(raw.cardio[p])) cardio[p] = keys(raw.cardio[p]).filter(k => /^(treadmill-walking|treadmill-running|stair-climb|stationary-bike|stepper)$/.test(k)); });
+        if (Object.keys(cardio).length) out.cardio = cardio;
       }
       const ignored = keys(raw.ignored);
       if (ignored.length) out.ignored = ignored;
@@ -593,16 +602,133 @@
     const setHasValue = (item, s) => item.input === 'hold' ? s.seconds != null : (item.input === 'reps' ? s.reps != null : (s.weight != null && s.reps != null));
     // 진행 중인 운동 → logs 한 줄. 체크한(done) 세트만 저장한다. 칼로리는 다루지 않는다.
     const WORKOUT_PLACE_LABELS = { company: '회사', apartment: '아파트', home: '집' };
+    // ★ v0.7.2 실내 유산소: 세트 대신 시간·거리·경사·단계. 천국의 계단은 구간(시간·단계) 목록.
+    const CARDIO_TYPES = [
+      { key: 'treadmill-walking', label: '트레드밀 걷기', icon: '🚶', fields: ['distanceKm', 'incline'], minutes: 20 },
+      { key: 'treadmill-running', label: '트레드밀 러닝', icon: '🏃', fields: ['distanceKm', 'incline'], minutes: 20 },
+      { key: 'stair-climb', label: '천국의 계단', icon: '🪜', fields: [], segments: true },
+      { key: 'stationary-bike', label: '실내 자전거', icon: '🚴', fields: ['distanceKm', 'level'], minutes: 20 },
+      { key: 'stepper', label: '스텝퍼', icon: '👣', fields: ['level'], minutes: 10 },
+    ];
+    const cardioTypeOf = (key) => CARDIO_TYPES.find(t => t.key === key) || null;
+    const cardioKeysFor = (places, location) => {
+      const list = places?.cardio?.[location];
+      return Array.isArray(list) ? CARDIO_TYPES.map(t => t.key).filter(k => list.includes(k)) : CARDIO_TYPES.map(t => t.key);
+    };
+    const MAX_CARDIO_SEGMENTS = 40;
+    const round1 = (n) => Math.round(Number(n) * 10) / 10;
+    const round2 = (n) => Math.round(Number(n) * 100) / 100;
+    const cardioMinutesOf = (c) => Array.isArray(c?.segments) ? round1(c.segments.reduce((n, x) => n + (Number(x.minutes) || 0), 0)) : (Number(c?.minutes) || 0);
+    const cardioPace = (c) => { const m = cardioMinutesOf(c), km = Number(c?.distanceKm) || 0; return m > 0 && km > 0 ? Math.round(m * 60 / km) : null; };
+    const cardioSegmentsText = (segments) => (segments || []).map(x => `${round1(x.minutes)}분 ${x.level}단계`).join(', ');
+    // 예: 20분 · 2.5km · 8'00"/km · 경사 3% / 9분 · 최고 9단계
+    const formatCardio = (c, full = false) => {
+      const m = cardioMinutesOf(c);
+      if (!(m > 0)) return '';
+      const parts = [`${m}분`];
+      if (Number(c.distanceKm) > 0) parts.push(`${round2(c.distanceKm)}km`);
+      const pace = cardioPace(c);
+      if (pace) parts.push(formatPace(pace));
+      if (Number(c.incline) > 0) parts.push(`경사 ${c.incline}%`);
+      if (Array.isArray(c.segments)) parts.push(full ? cardioSegmentsText(c.segments) : `최고 ${Math.max(0, ...c.segments.map(x => Number(x.level) || 0))}단계`);
+      else if (Number(c.level) > 0) parts.push(`${c.level}단계`);
+      return parts.join(' · ');
+    };
+    const cleanSegments = (list) => (Array.isArray(list) ? list : []).map(x => ({ minutes: round1(x?.minutes), level: Math.round(Number(x?.level)) }))
+      .filter(x => x.minutes > 0 && x.minutes <= 180 && x.level >= 0 && x.level <= 30).slice(0, MAX_CARDIO_SEGMENTS);
+    // 그 유산소의 지난번 기록(캡처로 올린 것도 이름으로 찾는다)
+    const lastCardio = (logs, index, key) => {
+      let best = null;
+      (logs || []).forEach(log => (log?.exercise_meta?.items || []).forEach(item => {
+        if (item?.kind !== 'cardio' || !(Number(item.minutes) > 0)) return;
+        const found = cardioTypeOf(item.key) ? item.key : index?.get(normalizeExerciseKey(item.name))?.key;
+        const at = `${log.log_date} ${log.log_time || ''}`;
+        if (found === key && (!best || at > best.at)) best = { at, date: String(log.log_date), item };
+      }));
+      if (!best) return null;
+      const { item } = best;
+      const segments = cleanSegments(item.segments);
+      return { date: best.date, cardio: { minutes: Number(item.minutes), distanceKm: item.distanceKm ?? null, incline: item.incline ?? null, level: item.level ?? null, ...(segments.length ? { segments } : {}) } };
+    };
+    const makeCardioItem = (key, last, uid) => {
+      const type = cardioTypeOf(key);
+      const prev = last?.cardio || {};
+      const cardio = type.segments
+        ? { done: false, segments: prev.segments?.length ? prev.segments.map(x => ({ ...x })) : [{ minutes: prev.minutes || 3, level: 5 }] }
+        : { done: false, minutes: prev.minutes || type.minutes, ...Object.fromEntries(type.fields.map(k => [k, prev[k] ?? null])) };
+      return { kind: 'cardio', uid, key, name: type.label, equipment: 'cardio_machine', targets: [], input: 'cardio', restSec: 0, sets: [], last: last ? { date: last.date, text: formatCardio(last.cardio) } : null, cardio };
+    };
+    // 한 쌍 더: 마지막 두 구간을 복사하고 빠른 쪽만 1단계 올린다.
+    const nextSegmentPair = (segments) => {
+      if (!segments || segments.length < 2) return null;
+      const [a, b] = segments.slice(-2).map(x => ({ ...x }));
+      if (a.level >= b.level) a.level = Math.min(30, a.level + 1); else b.level = Math.min(30, b.level + 1);
+      return [a, b];
+    };
+    // 구간 타이머: 시작 시각만 기억해 두고 지금 구간을 계산한다(다른 앱에 갔다 와도 맞음).
+    const cardioRunState = (session, nowMs) => {
+      const run = session?.cardioRun;
+      const idx = run ? (session.items || []).findIndex(it => it.uid === run.uid) : -1;
+      const segments = idx >= 0 ? session.items[idx].cardio?.segments : null;
+      if (!segments?.length) return null;
+      const elapsed = Math.max(0, ((run.pausedAt || nowMs) - run.startedAt) / 1000);
+      const total = segments.reduce((n, x) => n + x.minutes * 60, 0);
+      let start = 0;
+      for (let i = 0; i < segments.length; i++) {
+        const end = start + segments[i].minutes * 60;
+        if (elapsed < end) return { idx, seg: i, segments, elapsed, total, left: end - elapsed, endsAt: run.startedAt + end * 1000, paused: !!run.pausedAt, finished: false };
+        start = end;
+      }
+      return { idx, seg: segments.length - 1, segments, elapsed: total, total, left: 0, endsAt: run.startedAt + total * 1000, paused: false, finished: true };
+    };
+    // 끝까지 했거나 "여기까지 했어요": 한 만큼만 남기고 했음으로 표시. 마지막 구간은 30초 단위로 맞춘다.
+    const finishCardioRun = (session, nowMs) => {
+      const st = cardioRunState(session, nowMs);
+      const { cardioRun, ...rest } = session;
+      if (!st) return rest;
+      if (st.finished) return { ...rest, items: rest.items.map((it, i) => i === st.idx ? { ...it, cardio: { ...it.cardio, done: true } } : it) };
+      const kept = st.segments.slice(0, st.seg).map(x => ({ ...x }));
+      const inSegment = st.segments[st.seg].minutes * 60 - st.left;
+      const part = Math.round(inSegment / 30) / 2;
+      if (part > 0) kept.push({ ...st.segments[st.seg], minutes: part });
+      if (!kept.length) return rest;
+      return { ...rest, items: rest.items.map((it, i) => i === st.idx ? { ...it, cardio: { ...it.cardio, segments: kept, done: true } } : it) };
+    };
+    const cardioMetaOf = (item) => {
+      const c = item.cardio;
+      return {
+        name: item.name, key: item.key, kind: 'cardio', targets: [], source: 'coach', equipment: 'cardio_machine', input: 'cardio',
+        minutes: cardioMinutesOf(c), distanceKm: Number(c.distanceKm) > 0 ? round2(c.distanceKm) : null, paceSecPerKm: cardioPace(c), avgHeartRate: null,
+        ...(Number(c.incline) > 0 ? { incline: c.incline } : {}), ...(Number(c.level) > 0 ? { level: c.level } : {}), ...(Array.isArray(c.segments) ? { segments: cleanSegments(c.segments) } : {}),
+      };
+    };
+    const isCardioItem = (item) => item?.kind === 'cardio';
+    // ★ v0.7.3 운동 중 하는 종목만 펼치기: 종목마다 바뀌지 않는 이름, 다 했는지, 접혔을 때 한 줄
+    const sessionItemId = (items, idx) => items[idx].uid || `${items[idx].key}:${items.slice(0, idx).filter(it => it.key === items[idx].key && !it.uid).length}`;
+    const sessionItemDone = (item) => isCardioItem(item) ? !!item.cardio?.done : item.sets.length > 0 && item.sets.every(x => x.done);
+    const firstOpenItemId = (items) => { const i = (items || []).findIndex(it => !sessionItemDone(it)); return i >= 0 ? sessionItemId(items, i) : null; };
+    const sessionItemLine = (item) => {
+      if (isCardioItem(item)) return formatCardio(item.cardio) || '시간 적기';
+      const done = item.sets.filter(x => x.done);
+      const text = formatLastSets(item.input, done.length ? done : item.sets);
+      if (done.length === item.sets.length && done.length) return text;
+      if (done.length) return `${done.length}/${item.sets.length}세트 · ${text}`;
+      return `${item.sets.length}세트${text ? ' · ' + text : ''}`;
+    };
     const buildWorkoutLog = (session, endedAtMs) => {
       const items = (session.items || []).map(item => ({ ...item, doneSets: item.sets.filter(s => s.done && setHasValue(item, s)) }))
         .filter(item => item.doneSets.length);
+      const cardio = (session.items || []).filter(item => isCardioItem(item) && item.cardio?.done && cardioMinutesOf(item.cardio) > 0);
+      const cardioMinutes = Math.round(cardio.reduce((n, item) => n + cardioMinutesOf(item.cardio), 0));
       const startedMs = Date.parse(session.startedAt) || endedAtMs;
-      const minutes = Math.max(1, Math.round((endedAtMs - startedMs) / 60000));
+      // 나중에 몰아서 적은 날은 유산소 시간보다 짧아지지 않게 한다.
+      const minutes = Math.max(1, cardioMinutes, Math.round((endedAtMs - startedMs) / 60000));
       const parts = [];
       items.forEach(item => {
         const label = EXERCISE_PARTS.find(p => p.key === String(item.targets?.[0] || '').split('.')[0])?.label;
         if (label && !parts.includes(label)) parts.push(label);
       });
+      if (cardio.length) parts.push('유산소');
       const place = WORKOUT_PLACE_LABELS[session.location] || '';
       const setCount = items.reduce((n, item) => n + item.doneSets.length, 0);
       const heaviest = items.filter(i => i.input === 'weight').map(item => {
@@ -622,8 +748,8 @@
         log_date: session.date,
         log_time: `${session.time}:00`,
         food_name: [place, parts.join('·'), `${minutes}분`].filter(Boolean).join(' · ').replace(/ · (\d+분)$/, ' $1'),
-        ingredients: items.map(item => `${item.name}: ${item.doneSets.map(s => formatSessionSet(item, s)).join(', ')}`),
-        analysis: `${parts.join('·') || '근력'} ${items.length}종목 ${setCount}세트${bestText}${ratingText}`,
+        ingredients: (session.items || []).map(it => cardio.includes(it) ? `${it.name}: ${formatCardio(it.cardio, true)}` : (() => { const item = items.find(x => x.sets === it.sets && x.key === it.key); return item ? `${item.name}: ${item.doneSets.map(s => formatSessionSet(item, s)).join(', ')}` : null; })()).filter(Boolean),
+        analysis: (items.length ? `${parts.filter(p => p !== '유산소').join('·') || '근력'} ${items.length}종목 ${setCount}세트${bestText}` : '') + (cardio.length ? `${items.length ? ' · ' : ''}유산소 ${cardioMinutes}분(${cardio.map(c => c.name).join(', ')})` : '') + (items.length || cardio.length ? ratingText : ''),
         is_alcohol: false,
         raw_input: { type: 'coach', naturalText: '' },
         exercise_meta: {
@@ -634,7 +760,7 @@
             skippedToday: (session.skippedToday || []).slice(0, 30),
             ...(session.plan ? { plan: session.plan } : {}),
           },
-          items: items.map(item => ({
+          items: (session.items || []).map(it => cardio.includes(it) ? it : items.find(x => x.sets === it.sets && x.key === it.key)).filter(Boolean).map(item => isCardioItem(item) ? cardioMetaOf(item) : ({
             name: item.name, key: item.key, kind: 'strength', targets: item.targets, source: 'coach', equipment: item.equipment, input: item.input,
             // 계획했던 세트 수(체크 안 한 세트 포함). 일부러 덜 한 날을 다음 무게 판단에서 '실패'로 보지 않게 쓴다.
             plannedSets: item.sets.length,
@@ -651,7 +777,13 @@
         startedAt: meta.session?.startedAt || new Date().toISOString(), editEndedAt: meta.session?.endedAt || null,
         date: log.date || log.log_date, time: String(log.time || log.log_time || '').slice(0, 5), rating: meta.session?.rating || null,
         skippedToday: [], rest: null,
-        items: (meta.items || []).map(item => {
+        items: (meta.items || []).map((item, n) => {
+          if (item.kind === 'cardio' && cardioTypeOf(item.key)) {
+            const type = cardioTypeOf(item.key);
+            const segments = cleanSegments(item.segments);
+            const base = makeCardioItem(item.key, null, `edit${n}`);
+            return { ...base, cardio: { done: true, ...(type.segments && segments.length ? { segments } : type.segments ? { segments: [{ minutes: Number(item.minutes) || 1, level: 5 }] } : { minutes: Number(item.minutes) || 0, ...Object.fromEntries(type.fields.map(k => [k, item[k] ?? null])) }) } };
+          }
           const entry = byKey?.get(item.key) || null;
           return {
             key: item.key || ('custom:' + item.name), name: item.name, equipment: item.equipment || entry?.equipment || 'machine',
@@ -3462,6 +3594,12 @@
       // ★ v0.7.0 쉬는 시간 크기: 전체 화면(기본) / 작게. 이 기기에 기억한다.
       const [restSmall, setRestSmall] = useState(() => { try { return localStorage.getItem('workoutRestSize') === 'small'; } catch { return false; } });
       const changeRestSize = (small) => { setRestSmall(small); try { localStorage.setItem('workoutRestSize', small ? 'small' : 'full'); } catch { /* 기억 못 해도 동작 */ } };
+      const [recoMoreOpen, setRecoMoreOpen] = useState(false); // ★ v0.7.3 추천 조건 펼치기
+      const [recoAddOpen, setRecoAddOpen] = useState(false); // 추천에 종목 더 넣기
+      const [openItemId, setOpenItemId] = useState(null); // ★ v0.7.3 직접 펼친 종목(없으면 아직 안 끝난 첫 종목)
+      const [expandAll, setExpandAll] = useState(false);
+      const [cardioOpen, setCardioOpen] = useState(false); // ★ v0.7.2 유산소 고르는 칸
+      const [cardioSmall, setCardioSmall] = useState(false); // 구간 타이머를 작게
       const [lastOpen, setLastOpen] = useState(null); // ★ v0.7.1 지난번·이유를 펼친 종목 key
       const [restTouchedAt, setRestTouchedAt] = useState(0); // ★ v0.7.1 쉬는 화면에서 마지막으로 고친 때(고치는 중이면 5초 더 연다)
       const moveAnchorRef = useRef(null); // { index, dir, top } 누른 화살표의 화면 위치
@@ -3480,6 +3618,14 @@
         if (btn) window.scrollBy(0, btn.getBoundingClientRect().top - a.top);
       }, [session.items]);
       useEffect(() => { if (!movedKey) return; const id = setTimeout(() => setMovedKey(null), 1300); return () => clearTimeout(id); }, [movedKey, session.items]);
+      // ★ v0.7.3 한 종목을 다 하면 다음 종목이 펼쳐지고, 화면이 그 종목으로 간다.
+      const autoOpenId = session.stage === 'run' ? firstOpenItemId(session.items) : null;
+      const autoOpenRef = useRef(autoOpenId);
+      useEffect(() => {
+        const prev = autoOpenRef.current; autoOpenRef.current = autoOpenId;
+        if (!autoOpenId || !prev || prev === autoOpenId || openItemId) return;
+        setTimeout(() => document.querySelector(`[data-item-id="${CSS.escape(autoOpenId)}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 80);
+      }, [autoOpenId]);
       useEffect(() => { if (!undo) return; const id = setTimeout(() => setUndo(null), 6000); return () => clearTimeout(id); }, [undo]);
       useEffect(() => {
         if (session.stage !== 'finish') return;
@@ -3519,7 +3665,7 @@
       // ★ v0.7.0 기록을 고치는 중이거나 남은 세트가 없으면 쉬는 시간을 시작하지 않는다.
       const startRest = (idx, setIdx) => update(s => {
         const item = s.items[idx];
-        if (!item || s.editLogId || !nextSessionSet(s.items, idx)) return { ...s, rest: null };
+        if (!item || s.editLogId || s.cardioRun || !nextSessionSet(s.items, idx)) return { ...s, rest: null };
         return { ...s, rest: { endsAt: Date.now() + item.restSec * 1000, total: item.restSec, notified: false, from: { key: item.key, set: setIdx } } };
       });
       // 쉬는 중 ±10초(이번 한 번만). 줄여서 남은 시간이 없으면 지금 끝난 것으로 한다.
@@ -3572,9 +3718,39 @@
         await onSavePlaces({ ...places, [undo.place]: (places[undo.place] || []).filter(k => k !== undo.key) });
         setUndo(null);
       };
+      const addCardio = (key) => {
+        const item = makeCardioItem(key, lastCardio(allLogs, index, key), `c${Date.now()}${Math.round(Math.random() * 1000)}`);
+        update(s => ({ ...s, items: [...s.items, item] }));
+        setOpenItemId(item.uid);
+        setCardioOpen(false);
+      };
+      const cardioPanel = (
+        <div className="bg-white rounded-3xl p-4 shadow-sm" data-cardio-panel>
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="font-bold text-gray-800">🏃 유산소 넣기</h3>
+            <button type="button" onClick={() => setCardioOpen(false)} className="text-sm font-bold text-gray-500 px-2">닫기</button>
+          </div>
+          <div className="space-y-1.5">
+            {cardioKeysFor(places, session.location).map(key => {
+              const type = cardioTypeOf(key); const last = lastCardio(allLogs, index, key);
+              return (
+                <button key={key} type="button" onClick={() => addCardio(key)} data-cardio-add={key} className="w-full flex items-center gap-3 text-left bg-gray-50 rounded-xl px-3 py-2.5 active:bg-gray-100">
+                  <span className="text-xl" aria-hidden="true">{type.icon}</span>
+                  <span className="min-w-0 flex-1"><span className="block text-sm font-bold text-gray-800">{type.label}</span>
+                    <span className="block text-xs text-gray-500 truncate">{last ? `${Number(last.date.slice(5, 7))}/${Number(last.date.slice(8, 10))} · ${formatCardio(last.cardio)}` : '처음'}</span></span>
+                  <span className="text-sm font-bold text-green-700">+</span>
+                </button>
+              );
+            })}
+            {cardioKeysFor(places, session.location).length === 0 && <p className="text-sm text-gray-400">이 장소에 고른 유산소 기구가 없어요.</p>}
+          </div>
+          <p className="text-[11px] text-gray-400 mt-2">보이는 기구는 운동 탭의 {WORKOUT_PLACE_LABELS[session.location]} 설정에서 고를 수 있어요.</p>
+        </div>
+      );
       const addExercise = (key) => {
         const entry = entryFor(key);
         if (!entry) return;
+        if (cardioTypeOf(key)) { addCardio(key); return; }
         if (session.stage === 'pick') update(s => ({ ...s, picked: [...(s.picked || []), key] }));
         else update(s => {
           // ★ v0.6.9 오늘 뺐던 종목이면 빼기 전 세트(한 것 포함)를 그대로 되살린다.
@@ -3665,16 +3841,21 @@
         const toggle = (key) => update(s => ({ ...s, picked: (s.picked || []).includes(key) ? s.picked.filter(k => k !== key) : [...(s.picked || []), key] }));
         const shortcuts = recentWorkoutShortcuts(allLogs || [], index);
         const setReco = (patch) => update(s => ({ ...s, reco: { ...(s.reco || reco), ...patch } }));
+        // ★ v0.7.3 고르는 방법: null(장소·방법 고르기) / 'reco' / 'direct'. 마지막으로 고른 방법은 맨 위에.
+        const pickMode = session.pickMode || null;
+        const setPickMode = (mode) => { if (mode) { try { localStorage.setItem('workoutPickMode', mode); } catch { /* 기억 못 해도 동작 */ } } update(s => ({ ...s, pickMode: mode })); window.scrollTo(0, 0); };
         const recoItems = recommendation ? [...recommendation.items, ...(reco.supplement !== false && recommendation.supplement ? [recommendation.supplement] : [])] : [];
         const startFromReco = () => {
           const d = new Date();
-          const items = recoItems.map(r => {
+          const off = (session.reco?.off || []);
+          const extra = (session.reco?.extra || []).filter(k => entryFor(k) && !recoItems.some(r => r.key === k)).map(k => makeSessionItem(entryFor(k), plannedSetsFrom(history, entryFor(k), session.location), places));
+          const items = recoItems.filter(r => !off.includes(r.key)).map(r => {
             const entry = entryFor(r.key);
             if (!entry) return null;
             const last = pickLastSets(history, entry, session.location);
             const base = makeSessionItem(entry, last, places);
             return { ...base, sets: r.sets.map(x => ({ ...emptySet(), weight: x.weight ?? null, reps: x.reps ?? null, seconds: x.seconds ?? null, target: setTargetOf(x) })), change: r.change, reason: r.reason, supplement: !!r.supplement };
-          }).filter(Boolean);
+          }).filter(Boolean).concat(extra);
           setSession(s => ({
             ...s, stage: 'run', startedAt: d.toISOString(),
             date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
@@ -3682,7 +3863,7 @@
             items,
             plan: {
               groups: recommendation.groups, auto: !reco.groups, minutes: reco.minutes, condition: reco.condition,
-              alcohol: recommendation.alcohol, items: recoItems.map(r => ({ key: r.key, change: r.change, reason: r.reason })),
+              alcohol: recommendation.alcohol, items: recoItems.filter(r => !off.includes(r.key)).map(r => ({ key: r.key, change: r.change, reason: r.reason })),
               ...(recommendation.avoid?.length ? { avoid: recommendation.avoid } : {}),
               ...(reco.text ? { text: reco.text } : {}),
             },
@@ -3769,60 +3950,46 @@
         })();
         const groupLabel = groupLabelOf;
         const changeMark = { up: '↑', hold: '=', down: '↓', new: '·' };
+        // ★ v0.7.3 추천에서 뺀 종목(reco.off)과 더 넣은 종목(reco.extra)
+        const recoOff = reco.off || [];
+        const recoExtra = (reco.extra || []).filter(k => entryFor(k) && !recoItems.some(r => r.key === k));
+        const recoChosen = recoItems.filter(r => !recoOff.includes(r.key));
+        const recoMinutes = Math.round([...recoChosen.map(r => estimateItemMinutes(r.sets.length, restSecondsFor(entryFor(r.key) || { key: r.key }, places))),
+          ...recoExtra.map(k => { const e = entryFor(k); return estimateItemMinutes(plannedSetsFrom(history, e, session.location)?.sets.length || 3, restSecondsFor(e, places)); })].reduce((a, b) => a + b, 0));
+        const toggleRecoOff = (key) => setReco({ off: recoOff.includes(key) ? recoOff.filter(k => k !== key) : [...recoOff, key] });
+        const toggleRecoExtra = (key) => setReco({ extra: (reco.extra || []).includes(key) ? reco.extra.filter(k => k !== key) : [...(reco.extra || []), key] });
+        const condLabel = { tired: '피곤', normal: '보통', good: '좋음' };
         const recoCard = (
           <div className="bg-gradient-to-br from-green-50 to-emerald-50 border border-green-200 rounded-3xl p-4 space-y-3" data-reco-card>
-            <h3 className="font-extrabold text-green-900">오늘의 추천</h3>
-            <div data-talk>
-              <div className="flex gap-1.5">
-                <input value={talkText} onChange={e => { setTalkText(e.target.value); if (talkError) setTalkError(''); }} maxLength={100}
-                  onKeyDown={e => { if (e.key === 'Enter') applyTalk(); }} placeholder="한 줄로 말하기 (예: 피곤해서 30분만, 어깨 좀 아파)"
-                  className="flex-1 min-w-0 border border-green-200 rounded-xl px-3 py-2 text-sm bg-white" data-talk-input />
-                <button type="button" disabled={talkBusy} onClick={applyTalk} data-talk-apply
-                  className="shrink-0 px-3 py-2 rounded-xl bg-green-600 text-white text-sm font-bold disabled:opacity-50">{talkBusy ? '듣는 중' : '적용'}</button>
-              </div>
-              {talkError && <p className="text-[11px] text-red-600 mt-1" data-talk-error>{talkError}</p>}
-              {talkChips.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1 mt-1.5" data-talk-chips>
-                  <span className="text-[11px] text-gray-500">"{reco.talk.text}" →</span>
-                  {talkChips.map(c => <span key={c} className="text-[11px] font-bold bg-white text-green-800 border border-green-200 px-2 py-0.5 rounded-lg">{c}</span>)}
-                  {reco.talk.source === 'ai' && <span className="text-[11px] text-gray-400">(AI가 읽음)</span>}
-                  <button type="button" onClick={undoTalk} className="text-[11px] font-bold text-gray-500 underline" data-talk-undo>✕ 되돌리기</button>
-                </div>
-              )}
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-extrabold text-green-900">오늘의 추천 · {WORKOUT_PLACE_LABELS[session.location]}</h3>
+              <button type="button" onClick={() => setPickMode(null)} className="shrink-0 text-xs font-bold text-gray-500 px-2 py-1.5" data-pick-back>← 다른 방법</button>
             </div>
-            {recommendation?.avoid?.length > 0 && <p className="text-xs bg-red-50 text-red-800 rounded-xl px-3 py-2" data-reco-avoid>{recommendation.avoid.map(groupLabelOf).join('·')} 운동은 뺐어요. 아프면 무리하지 마세요.</p>}
-            {!recommendation && <p className="text-sm text-green-700 animate-pulse">기록을 보고 계산하는 중이에요.</p>}
-            {recommendation && (
-              <>
-                {recommendation.alcohol && <p className="text-xs bg-amber-100 text-amber-900 rounded-xl px-3 py-2" data-reco-alcohol>🍺 어제 음주 기록이 있어요 → 무게는 올리지 않고 세트를 1개씩 줄였어요.</p>}
-                {recommendation.restSuggest && <p className="text-xs bg-blue-50 text-blue-900 rounded-xl px-3 py-2" data-reco-rest>3일 연속 운동했어요. 오늘은 쉬거나 걷기 30분도 좋아요. 그래도 한다면 아래처럼 가볍게.</p>}
-                <div data-reco-status>
-                  <p className="text-[11px] font-bold text-gray-500 mb-1">부위 상태</p>
-                  <div className="flex flex-wrap gap-1">
-                    {recommendation.status.map(st => (
-                      <span key={st.key} className={`text-[11px] font-bold px-2 py-1 rounded-lg ${st.ready ? 'bg-white text-green-800 border border-green-200' : 'bg-gray-100 text-gray-500'}`}>
-                        {st.ready ? '●' : '◐'} {st.label} {st.days == null ? '기록 없음' : st.days === 0 ? '오늘' : st.days === 1 ? '어제' : `${st.days}일 전`}
-                      </span>
-                    ))}
+            <button type="button" onClick={() => setRecoMoreOpen(!recoMoreOpen)} aria-expanded={recoMoreOpen} data-reco-more
+              className="w-full flex items-center justify-between gap-2 bg-white rounded-xl px-3 py-2.5 text-left">
+              <span className="text-sm font-bold text-gray-800">{reco.minutes}분 · {condLabel[reco.condition] || '보통'}{recommendation ? ` · ${recommendation.groups.map(groupLabelOf).join(' + ')}` : ''}{talkChips.length ? ' · 한 줄 반영' : ''}</span>
+              <span className="shrink-0 text-xs font-bold text-green-700">{recoMoreOpen ? '접기 ▲' : '조건 바꾸기 ›'}</span>
+            </button>
+            {recoMoreOpen && (
+              <div className="bg-white/70 rounded-2xl p-3 space-y-3" data-reco-conditions>
+                <div data-talk>
+                  <div className="flex gap-1.5">
+                    <input value={talkText} onChange={e => { setTalkText(e.target.value); if (talkError) setTalkError(''); }} maxLength={100}
+                      onKeyDown={e => { if (e.key === 'Enter') applyTalk(); }} placeholder="한 줄로 말하기 (예: 피곤해서 30분만, 어깨 좀 아파)"
+                      className="flex-1 min-w-0 border border-green-200 rounded-xl px-3 py-2 text-base bg-white" data-talk-input />
+                    <button type="button" disabled={talkBusy} onClick={applyTalk} data-talk-apply
+                      className="shrink-0 px-3 py-2 rounded-xl bg-green-600 text-white text-sm font-bold disabled:opacity-50">{talkBusy ? '듣는 중' : '적용'}</button>
                   </div>
+                  {talkError && <p className="text-[11px] text-red-600 mt-1" data-talk-error>{talkError}</p>}
+                  {talkChips.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1 mt-1.5" data-talk-chips>
+                      <span className="text-[11px] text-gray-500">"{reco.talk.text}" →</span>
+                      {talkChips.map(c => <span key={c} className="text-[11px] font-bold bg-white text-green-800 border border-green-200 px-2 py-0.5 rounded-lg">{c}</span>)}
+                      {reco.talk.source === 'ai' && <span className="text-[11px] text-gray-400">(AI가 읽음)</span>}
+                      <button type="button" onClick={undoTalk} className="text-[11px] font-bold text-gray-500 underline" data-talk-undo>✕ 되돌리기</button>
+                    </div>
+                  )}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-sm font-bold text-gray-800">추천: {recommendation.groups.map(groupLabel).join(' + ')}</span>
-                  <span className="text-[11px] text-gray-500">{reco.groups ? '(직접 고름)' : '(가장 오래 쉰 부위)'}</span>
-                  <button type="button" onClick={() => setRecoGroupsOpen(!recoGroupsOpen)} className="text-[11px] font-bold text-green-700 underline">부위 바꾸기</button>
-                  {reco.groups && <button type="button" onClick={() => setReco({ groups: null })} className="text-[11px] font-bold text-gray-500 underline">자동으로</button>}
-                </div>
-                {recoGroupsOpen && (
-                  <div className="flex flex-wrap gap-1" data-reco-groups>
-                    {SHORTCUT_GROUPS.map(g => {
-                      const on = recommendation.groups.includes(g.key);
-                      return <button key={g.key} type="button" data-reco-group={g.key}
-                        onClick={() => { const cur = recommendation.groups; const next = on ? cur.filter(x => x !== g.key) : [...cur, g.key]; setReco({ groups: next.length ? next : null }); }}
-                        className={`text-xs font-bold px-2 py-1 rounded-lg border ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{g.label}</button>;
-                    })}
-                    {recommendation.fullBodyCandidate && <button type="button" onClick={() => setReco({ groups: ['chest', 'back', 'legs', 'shoulder'] })} className="text-xs font-bold px-2 py-1 rounded-lg border bg-white text-gray-600 border-gray-200">전신</button>}
-                  </div>
-                )}
                 <div className="grid grid-cols-2 gap-1.5">
                   <div className="flex gap-1" data-reco-minutes>
                     <button type="button" disabled={reco.minutes <= RECO_MIN_MINUTES} onClick={() => setReco({ minutes: Math.max(RECO_MIN_MINUTES, reco.minutes - RECO_MINUTES_STEP) })} data-reco-minus
@@ -3836,41 +4003,98 @@
                       className={`flex-1 py-1.5 text-xs font-bold rounded-lg ${reco.condition === v ? 'bg-green-600 text-white' : 'bg-white text-gray-600'}`}>{label}</button>)}
                   </div>
                 </div>
-                {recoItems.length === 0 && <p className="text-xs text-gray-500">{WORKOUT_PLACE_LABELS[session.location]} 목록에 이 부위 종목이 없어요. 부위를 바꾸거나 아래에서 직접 고르세요.</p>}
+                {recommendation && (
+                  <>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                        <span className="text-xs font-bold text-gray-700">부위</span>
+                        <span className="text-[11px] text-gray-500">{reco.groups ? '(직접 고름)' : '(가장 오래 쉰 부위)'}</span>
+                        {reco.groups && <button type="button" onClick={() => setReco({ groups: null })} className="text-[11px] font-bold text-gray-500 underline">자동으로</button>}
+                      </div>
+                      <div className="flex flex-wrap gap-1" data-reco-groups>
+                        {SHORTCUT_GROUPS.map(g => {
+                          const on = recommendation.groups.includes(g.key);
+                          return <button key={g.key} type="button" data-reco-group={g.key}
+                            onClick={() => { const cur = recommendation.groups; const next = on ? cur.filter(x => x !== g.key) : [...cur, g.key]; setReco({ groups: next.length ? next : null, off: [] }); }}
+                            className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{g.label}</button>;
+                        })}
+                        {recommendation.fullBodyCandidate && <button type="button" onClick={() => setReco({ groups: ['chest', 'back', 'legs', 'shoulder'], off: [] })} className="text-xs font-bold px-2.5 py-1.5 rounded-lg border bg-white text-gray-600 border-gray-200">전신</button>}
+                      </div>
+                    </div>
+                    <div data-reco-status>
+                      <p className="text-[11px] font-bold text-gray-500 mb-1">부위 상태</p>
+                      <div className="flex flex-wrap gap-1">
+                        {recommendation.status.map(st => (
+                          <span key={st.key} className={`text-[11px] font-bold px-2 py-1 rounded-lg ${st.ready ? 'bg-white text-green-800 border border-green-200' : 'bg-gray-100 text-gray-500'}`}>
+                            {st.ready ? '●' : '◐'} {st.label} {st.days == null ? '기록 없음' : st.days === 0 ? '오늘' : st.days === 1 ? '어제' : `${st.days}일 전`}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    {recommendation.supplement && (
+                      <label className="flex items-center gap-2 text-xs text-gray-600">
+                        <input type="checkbox" checked={reco.supplement !== false} onChange={e => setReco({ supplement: e.target.checked })} /> 편식 보충 1종목 넣기
+                      </label>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+            {recommendation?.avoid?.length > 0 && <p className="text-xs bg-red-50 text-red-800 rounded-xl px-3 py-2" data-reco-avoid>{recommendation.avoid.map(groupLabelOf).join('·')} 운동은 뺐어요. 아프면 무리하지 마세요.</p>}
+            {!recommendation && <p className="text-sm text-green-700 animate-pulse">기록을 보고 계산하는 중이에요.</p>}
+            {recommendation && (
+              <>
+                {recommendation.alcohol && <p className="text-xs bg-amber-100 text-amber-900 rounded-xl px-3 py-2" data-reco-alcohol>🍺 어제 음주 기록이 있어요 → 무게는 올리지 않고 세트를 1개씩 줄였어요.</p>}
+                {recommendation.restSuggest && <p className="text-xs bg-blue-50 text-blue-900 rounded-xl px-3 py-2" data-reco-rest>3일 연속 운동했어요. 오늘은 쉬거나 걷기 30분도 좋아요. 그래도 한다면 아래처럼 가볍게.</p>}
+                {recoItems.length === 0 && <p className="text-xs text-gray-500">{WORKOUT_PLACE_LABELS[session.location]} 목록에 이 부위 종목이 없어요. 조건에서 부위를 바꾸거나 다른 방법으로 고르세요.</p>}
                 <div className="space-y-1.5" data-reco-items>
-                  {recoItems.map(r => {
-                    const entry = entryFor(r.key);
+                  {[...recoItems.map(r => ({ r, key: r.key })), ...recoExtra.map(k => ({ r: null, key: k }))].map(({ r, key }) => {
+                    const entry = entryFor(key);
                     const item = { input: exerciseInputKind(entry) };
-                    const setsText = r.sets.map(x => formatSessionSet(item, x)).filter(Boolean);
+                    const on = r ? !recoOff.includes(key) : true;
+                    const sets = r ? r.sets : (plannedSetsFrom(history, entry, session.location)?.sets || []);
+                    const setsText = sets.map(x => formatSessionSet(item, x)).filter(Boolean);
                     return (
-                      <div key={r.key} className={`bg-white rounded-xl px-3 py-2 flex gap-2 items-start ${r.supplement ? 'border border-dashed border-amber-300' : ''}`} data-reco-item={r.key} data-reco-change={r.change}>
+                      <div key={key} className={`rounded-xl px-2.5 py-2 flex gap-2 items-start ${on ? 'bg-white' : 'bg-white/50'} ${r?.supplement ? 'border border-dashed border-amber-300' : ''}`} data-reco-item={key} data-reco-change={r ? r.change : 'extra'}>
+                        <button type="button" onClick={() => r ? toggleRecoOff(key) : toggleRecoExtra(key)} aria-label={`${entry?.name || key} ${on ? '빼기' : '넣기'}`} aria-pressed={on} data-reco-check={key}
+                          className={`w-6 h-6 mt-2 shrink-0 rounded-md border-2 flex items-center justify-center text-xs font-bold ${on ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-transparent'}`}>✓</button>
                         <ExerciseThumb entry={entry} library={library} />
-                        <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2 text-sm">
-                          <span className="min-w-0">{r.supplement ? <span className="text-[11px] font-bold text-amber-700 mr-1">+ 보충</span> : null}{nameButton(r.key, entry?.name || r.key)}</span>
-                          <span className={`text-xs font-extrabold shrink-0 ${r.change === 'up' ? 'text-green-700' : r.change === 'down' ? 'text-blue-600' : 'text-gray-400'}`}>{changeMark[r.change]}</span>
-                        </div>
-                        <p className="text-[11px] text-gray-600">{setsText.length ? setsText.join(', ') : `${r.sets.length}세트 · 첫 세트에 입력`}</p>
-                        <p className="text-[11px] text-gray-400">{r.reason}</p>
+                        <div className={`min-w-0 flex-1 ${on ? '' : 'opacity-50'}`}>
+                          <div className="flex items-baseline justify-between gap-2 text-sm">
+                            <span className="min-w-0">{r?.supplement ? <span className="text-[11px] font-bold text-amber-700 mr-1">+ 보충</span> : null}{!r ? <span className="text-[11px] font-bold text-gray-500 mr-1">+ 더함</span> : null}{nameButton(key, entry?.name || key)}</span>
+                            {r && <span className={`text-xs font-extrabold shrink-0 ${r.change === 'up' ? 'text-green-700' : r.change === 'down' ? 'text-blue-600' : 'text-gray-400'}`}>{changeMark[r.change]}</span>}
+                          </div>
+                          <p className="text-[11px] text-gray-600">{on ? (setsText.length ? setsText.join(', ') : `${sets.length || 3}세트 · 첫 세트에 입력`) : '뺌'}</p>
+                          {r && on && <p className="text-[11px] text-gray-400">{r.reason}</p>}
                         </div>
                       </div>
                     );
                   })}
                 </div>
-                {recommendation.supplement && (
-                  <label className="flex items-center gap-2 text-[11px] text-gray-600">
-                    <input type="checkbox" checked={reco.supplement !== false} onChange={e => setReco({ supplement: e.target.checked })} /> 편식 보충 1종목 넣기
-                  </label>
+                {recoAddOpen ? (
+                  <div className="bg-white rounded-2xl p-3" data-reco-add>
+                    <div className="flex items-center justify-between mb-1.5"><p className="text-xs font-bold text-gray-700">{WORKOUT_PLACE_LABELS[session.location]} 종목에서 더 넣기</p>
+                      <button type="button" onClick={() => setRecoAddOpen(false)} className="text-xs font-bold text-gray-500 px-2 py-1">닫기</button></div>
+                    {groupExercisesByPart(placeKeys.filter(k => !recoItems.some(r => r.key === k)), k => entryFor(k)).map(g => (
+                      <div key={g.key} className="mt-1.5">
+                        <p className="text-[11px] font-bold text-gray-400">{g.label}</p>
+                        <div className="flex flex-wrap gap-1 mt-0.5">
+                          {g.items.map(k => { const on = (reco.extra || []).includes(k); return <button key={k} type="button" onClick={() => toggleRecoExtra(k)} data-reco-extra={k}
+                            className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{on ? '✓ ' : ''}{placeExerciseName(k, byKey)}</button>; })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <button type="button" onClick={() => setRecoAddOpen(true)} data-reco-add-open className="w-full py-2.5 rounded-xl bg-white text-green-800 text-sm font-bold border border-green-200">+ 종목 더 넣기</button>
                 )}
-                {recommendation.lateNight && <p className="text-[11px] text-gray-600" data-reco-latenight>🌃 어제 야식이 있었어요. 끝나고 걷기나 트레드밀 10분은 어때요? (선택)</p>}
-                <p className="text-[11px] text-gray-600" data-reco-cardio>🏃 이번 주 유산소 {recommendation.cardio.minutes}/{recommendation.cardio.goal}분{recommendation.cardio.minutes < recommendation.cardio.goal ? ` · 끝나고 트레드밀 ${Math.min(30, Math.max(10, Math.round((recommendation.cardio.goal - recommendation.cardio.minutes) / 10) * 10))}분 어때요?` : ' · 목표 달성!'}</p>
-                <button type="button" disabled={!recoItems.length} onClick={startFromReco} data-reco-start
-                  className="w-full py-3 rounded-2xl bg-green-600 text-white font-bold disabled:opacity-50">이대로 시작 · {recoItems.length}종목 · 약 {recommendation.minutesPlanned}분</button>
+                <p className="text-[11px] text-gray-600" data-reco-cardio>🏃 이번 주 유산소 {recommendation.cardio.minutes}/{recommendation.cardio.goal}분{recommendation.cardio.minutes < recommendation.cardio.goal ? ` · 끝나고 트레드밀 ${Math.min(30, Math.max(10, Math.round((recommendation.cardio.goal - recommendation.cardio.minutes) / 10) * 10))}분 어때요?` : ' · 목표 달성!'}{recommendation.lateNight ? ' · 어제 야식이 있었어요' : ''}</p>
+                <button type="button" disabled={!(recoChosen.length + recoExtra.length)} onClick={startFromReco} data-reco-start
+                  className="w-full py-3 rounded-2xl bg-green-600 text-white font-bold disabled:opacity-50">이대로 시작 · {recoChosen.length + recoExtra.length}종목 · 약 {recoMinutes}분</button>
               </>
             )}
           </div>
         );
-        const mdLabel = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
         const shortcutButton = (id, keys, text, wide) => {
           const on = keys.every(k => picked.includes(k));
           return (
@@ -3880,6 +4104,17 @@
               {text(on)}
             </button>
           );
+        };
+        const mdLabel = (d) => `${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+        const startCardioOnly = () => {
+          const d = new Date();
+          setSession(s => ({
+            ...s, stage: 'run', startedAt: d.toISOString(),
+            date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+            time: `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`, items: [],
+          }));
+          try { localStorage.setItem('workoutLastPlace', session.location); } catch { /* 기억 못 해도 동작 */ }
+          setCardioOpen(true); window.scrollTo(0, 0);
         };
         const listKeys = [...new Set([...placeKeys, ...picked])];
         const partGroups = groupExercisesByPart(listKeys, k => entryFor(k));
@@ -3897,18 +4132,51 @@
           try { localStorage.setItem('workoutLastPlace', session.location); } catch { /* 기억 못 해도 동작 */ }
           window.scrollTo(0, 0);
         };
-        return (
-          <div className="p-4 space-y-4 animate-fade-in pb-32" data-workout-pick>
-            <div className="bg-white rounded-3xl p-5 shadow-sm">
-              <h2 className="font-bold text-lg text-gray-800 mb-3">🏋️ 어디서 운동하나요?</h2>
-              <div className="grid grid-cols-2 gap-1 bg-gray-50 p-1 rounded-xl">
-                {['company', 'apartment'].map(p => (
-                  <button key={p} type="button" onClick={() => update(s => ({ ...s, location: p }))} data-pick-place={p}
-                    className={`py-2 text-sm font-bold rounded-lg ${session.location === p ? 'bg-green-600 text-white' : 'text-gray-500'}`}>{WORKOUT_PLACE_LABELS[p]}</button>
-                ))}
+        const lastMode = (() => { try { return localStorage.getItem('workoutPickMode') === 'direct' ? 'direct' : 'reco'; } catch { return 'reco'; } })();
+        const latestShortcut = [...shortcuts.parts, ...(shortcuts.full ? [{ ...shortcuts.full, label: '전신' }] : [])].sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+        const placeSwitch = (
+          <div className="grid grid-cols-2 gap-1 bg-gray-50 p-1 rounded-xl">
+            {['company', 'apartment'].map(p => (
+              <button key={p} type="button" onClick={() => update(s => ({ ...s, location: p }))} data-pick-place={p}
+                className={`py-2.5 text-sm font-bold rounded-lg ${session.location === p ? 'bg-green-600 text-white' : 'text-gray-500'}`}>{WORKOUT_PLACE_LABELS[p]}</button>
+            ))}
+          </div>
+        );
+        if (!pickMode) {
+          const modeButton = (mode) => mode === 'reco' ? (
+            <button key="reco" type="button" onClick={() => setPickMode('reco')} data-pick-mode="reco" className="w-full text-left rounded-2xl p-4 bg-green-600 text-white active:scale-[0.99] transition">
+              <span className="block text-lg font-extrabold">✨ 추천대로</span>
+              <span className="block text-sm text-green-50 mt-0.5">{recommendation ? `${recommendation.groups.map(groupLabelOf).join(' + ')} · ${recoItems.length}종목 · 약 ${recommendation.minutesPlanned}분` : '기록을 보고 계산하는 중'}</span>
+            </button>
+          ) : (
+            <button key="direct" type="button" onClick={() => setPickMode('direct')} data-pick-mode="direct" className="w-full text-left rounded-2xl p-4 bg-white border-2 border-green-600 text-green-900 active:scale-[0.99] transition">
+              <span className="block text-lg font-extrabold">✋ 직접 고르기</span>
+              <span className="block text-sm text-gray-600 mt-0.5">{latestShortcut ? `최근 ${mdLabel(latestShortcut.date)} ${latestShortcut.label} · 부위별 목록` : '부위별 목록에서 고르기'}</span>
+            </button>
+          );
+          return (
+            <div className="p-4 space-y-3 animate-fade-in" data-workout-pick data-pick-choose>
+              <div className="bg-white rounded-3xl p-5 shadow-sm space-y-3">
+                <h2 className="font-bold text-lg text-gray-800">🏋️ 어디서 운동하나요?</h2>
+                {placeSwitch}
               </div>
+              <div className="space-y-2">
+                {(lastMode === 'direct' ? ['direct', 'reco'] : ['reco', 'direct']).map(modeButton)}
+                <button type="button" onClick={startCardioOnly} data-cardio-only className="w-full text-left rounded-2xl p-4 bg-white border border-gray-200 text-gray-700">
+                  <span className="block font-bold">🏃 유산소만</span>
+                </button>
+              </div>
+              {cancelBox}
             </div>
-            {recoCard}
+          );
+        }
+        return (
+          <div className="p-4 space-y-4 animate-fade-in pb-32" data-workout-pick data-pick-view={pickMode}>
+            {pickMode === 'reco' ? recoCard : (<>
+            <div className="bg-white rounded-3xl p-4 shadow-sm flex items-center justify-between gap-2">
+              <h2 className="font-bold text-gray-800">✋ 직접 고르기 · {WORKOUT_PLACE_LABELS[session.location]}</h2>
+              <button type="button" onClick={() => setPickMode(null)} className="shrink-0 text-xs font-bold text-gray-500 px-2 py-1.5" data-pick-back>← 다른 방법</button>
+            </div>
             {(shortcuts.parts.length > 0 || shortcuts.full) && (
               <div className="bg-white rounded-3xl p-4 shadow-sm" data-recent-sessions>
                 <h3 className="font-bold text-gray-800">최근 운동 그대로</h3>
@@ -3966,6 +4234,7 @@
             {searchOpen ? searchPanel : (
               <button type="button" onClick={() => setSearchOpen(true)} className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">+ 목록에 없는 종목 찾기</button>
             )}
+            </>)}
             {cancelBox}
             {/* 직접 고른 종목이 있을 때만 아래에 띄운다(없을 때는 추천 카드의 [이대로 시작]을 가리지 않게) */}
             {picked.length > 0 && (
@@ -3986,6 +4255,7 @@
         const endMs = session.editLogId && session.editEndedAt ? Date.parse(session.editEndedAt) : Date.now();
         const row = buildWorkoutLog(session, endMs);
         const unchecked = session.items.reduce((n, it) => n + it.sets.filter(s => !s.done && setHasValue(it, s)).length, 0);
+        const cardioLeft = session.items.filter(it => isCardioItem(it) && !it.cardio.done && cardioMinutesOf(it.cardio) > 0).length;
         const save = async () => { setSaving(true); await onSaveLog(session); setSaving(false); };
         return (
           <div className="p-4 space-y-4 animate-fade-in" data-workout-finish>
@@ -3996,10 +4266,10 @@
                 {row.ingredients.map((line, i) => <p key={i} className="text-xs text-gray-600 leading-relaxed">{line}</p>)}
               </div>
             </div>
-            {unchecked > 0 && (
+            {unchecked + cardioLeft > 0 && (
               <div className="bg-amber-50 rounded-2xl p-3 text-sm text-amber-900" data-unchecked>
-                <p className="font-bold mb-2">체크하지 않은 세트 {unchecked}개는 저장되지 않아요.</p>
-                <button type="button" onClick={() => update(s => ({ ...s, items: s.items.map(it => ({ ...it, sets: it.sets.map(st => setHasValue(it, st) ? { ...st, done: true } : st) })) }))}
+                <p className="font-bold mb-2">체크하지 않은 {[unchecked ? `세트 ${unchecked}개` : '', cardioLeft ? `유산소 ${cardioLeft}개` : ''].filter(Boolean).join('와 ')}는 저장되지 않아요.</p>
+                <button type="button" onClick={() => update(s => ({ ...s, items: s.items.map(it => isCardioItem(it) ? { ...it, cardio: { ...it.cardio, done: cardioMinutesOf(it.cardio) > 0 } } : ({ ...it, sets: it.sets.map(st => setHasValue(it, st) ? { ...st, done: true } : st) })) }))}
                   className="text-xs font-bold bg-white border border-amber-200 px-2.5 py-1.5 rounded-lg">모두 했음으로 표시</button>
               </div>
             )}
@@ -4013,12 +4283,13 @@
               </div>
             </div>
             {duplicates > 0 && !session.editLogId && (
-              <p className="bg-blue-50 rounded-2xl p-3 text-sm text-blue-900" data-duplicate-warning>오늘 운동 기록이 이미 {duplicates}개 있어요. 같은 운동을 캡처로도 올렸다면 하나는 지워 주세요. 저장하면 따로 추가돼요.</p>
+              <p className="bg-blue-50 rounded-2xl p-3 text-sm text-blue-900" data-duplicate-warning>오늘 운동 기록이 이미 {duplicates}개 있어요. 같은 운동을 캡처로도 올렸다면 하나는 지워 주세요. 저장하면 따로 추가돼요.{session.items.some(it => isCardioItem(it) && it.cardio.done) ? ' 유산소 시간도 두 번 더해질 수 있어요.' : ''}</p>
             )}
             <button type="button" disabled={saving || !row.ingredients.length} onClick={save} data-session-save
               className="w-full py-3.5 rounded-2xl bg-green-600 text-white font-bold disabled:opacity-50">
               {saving ? '저장 중' : !row.ingredients.length ? '저장할 세트가 없어요' : (session.editLogId ? '고친 내용 저장' : (duplicates > 0 ? '따로 저장' : '기록 저장'))}
             </button>
+            <button type="button" onClick={() => { setCardioOpen(true); update(s => ({ ...s, stage: 'run' })); setTimeout(() => document.querySelector('[data-cardio-panel]')?.scrollIntoView({ block: 'center' }), 100); }} data-finish-cardio className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">🏃 유산소 넣기</button>
             <button type="button" onClick={() => update(s => ({ ...s, stage: 'run' }))} className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">← 계속하기</button>
           </div>
         );
@@ -4044,6 +4315,7 @@
         if (j < 0 || j >= session.items.length) return;
         moveAnchorRef.current = { index: j, dir, top: button ? button.getBoundingClientRect().top : null };
         setMovedKey(session.items[idx].key);
+        setOpenItemId(sessionItemId(session.items, idx));
         // 열어 둔 입력창·쉬는 시간·빼기 메뉴는 종목을 따라간다.
         const follow = (i) => i === idx ? j : i === j ? idx : i;
         setEditing(e => e ? { ...e, item: follow(e.item) } : e);
@@ -4087,6 +4359,142 @@
             className="block w-full truncate text-left text-gray-500 py-0.5">{lastWeeksAgo(item.last.date, session.date)}{text || `${Number(item.last.date.slice(5, 7))}/${Number(item.last.date.slice(8, 10))}`}</button>
         );
       };
+      // ── ★ v0.7.3 하는 종목만 펼치기: 직접 연 종목, 없으면 아직 안 끝난 첫 종목. 끝난 종목은 한 줄.
+      const openId = openItemId && session.items.some((_, i) => sessionItemId(session.items, i) === openItemId) ? openItemId : autoOpenId;
+      const isItemOpen = (idx) => expandAll || sessionItemId(session.items, idx) === openId;
+      const collapsedItem = (item, idx) => {
+        const id = sessionItemId(session.items, idx); const done = sessionItemDone(item);
+        return (
+          <button key={id} type="button" onClick={() => { setOpenItemId(id); setExpandAll(false); }} data-item-id={id} data-item-collapsed data-session-index={idx}
+            className={`w-full flex items-center gap-3 rounded-2xl px-4 py-3 text-left shadow-sm ${done ? 'bg-green-50' : 'bg-white'} ${movedKey === item.key ? 'wk-moved' : ''}`}>
+            <span className={`w-6 h-6 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${done ? 'bg-green-600 text-white' : 'border-2 border-gray-300 text-transparent'}`}>✓</span>
+            <span className="min-w-0 flex-1">
+              <span className={`block truncate text-sm font-bold ${done ? 'text-green-900' : 'text-gray-800'}`}>{isCardioItem(item) ? `${cardioTypeOf(item.key)?.icon || ''} ` : ''}{item.name}</span>
+              <span className="block truncate text-xs text-gray-500">{sessionItemLine(item)}</span>
+            </span>
+            <span className="shrink-0 text-gray-300" aria-hidden="true">›</span>
+          </button>
+        );
+      };
+      // ── ★ v0.7.2 유산소 카드
+      const setCardio = (idx, patch) => updateItem(idx, it => ({ ...it, cardio: { ...it.cardio, ...patch } }));
+      const setSegment = (idx, j, patch) => updateItem(idx, it => ({ ...it, cardio: { ...it.cardio, segments: it.cardio.segments.map((x, k) => k === j ? { ...x, ...patch } : x) } }));
+      const smallBtn = 'w-9 h-10 shrink-0 rounded-lg bg-white border-2 border-[#6d927c] text-[#426a56] text-xs font-bold active:bg-[#e6efe9] active:scale-95';
+      const cardioField = (idx, label, field, unit, steps, max) => {
+        const value = session.items[idx].cardio[field];
+        const change = (d) => setCardio(idx, { [field]: Math.min(max, Math.max(0, round2((Number(value) || 0) + d))) });
+        return (
+          <div key={field} className="flex items-center gap-1" data-cardio-field={field}>
+            <span className="w-9 shrink-0 text-xs font-bold text-gray-700 leading-tight">{label}<span className="block text-[10px] font-normal text-gray-400">{unit}</span></span>
+            {[...steps].reverse().map(x => <button key={'m' + x} type="button" aria-label={`${label} ${x} 줄이기`} onClick={() => change(-x)} className={smallBtn}>−{x}</button>)}
+            <input type="number" inputMode="decimal" value={value ?? ''} aria-label={label} onChange={e => setCardio(idx, { [field]: e.target.value === '' ? null : Math.min(max, Math.max(0, Number(e.target.value))) })}
+              className="flex-1 min-w-0 h-10 text-center text-base bg-white border border-gray-300 rounded-lg font-bold" />
+            {steps.map(x => <button key={'p' + x} type="button" aria-label={`${label} ${x} 늘리기`} onClick={() => change(x)} className={smallBtn}>+{x}</button>)}
+          </div>
+        );
+      };
+      const cardioCard = (item, idx) => {
+        const type = cardioTypeOf(item.key); const c = item.cardio; const running = session.cardioRun?.uid === item.uid;
+        const total = cardioMinutesOf(c); const pace = cardioPace(c); const pair = nextSegmentPair(c.segments);
+        return (
+          <div key={item.uid} className={`bg-white rounded-3xl p-4 shadow-sm ${movedKey === item.key ? 'wk-moved' : ''}`} data-session-item={item.key} data-session-index={idx} data-item-id={item.uid} data-cardio-card>
+            <div className="text-lg leading-snug font-bold text-gray-900" data-item-title>{type?.icon} {item.name}</div>
+            <div className="flex items-center justify-between gap-2 mt-1 mb-2">
+              <p className="min-w-0 flex-1 text-xs text-gray-500 leading-snug">{item.last ? `${lastWeeksAgo(item.last.date, session.date)}${item.last.text}` : (session.editLogId ? '' : '처음')}</p>
+              <div className="flex gap-1 shrink-0">
+                <button type="button" onClick={e => move(idx, -1, e.currentTarget)} disabled={idx === 0} aria-label="위로" data-move="-1" className="w-9 h-9 rounded-lg bg-white border border-gray-200 text-gray-600 text-sm shadow-sm disabled:opacity-30">↑</button>
+                <button type="button" onClick={e => move(idx, 1, e.currentTarget)} disabled={idx === session.items.length - 1} aria-label="아래로" data-move="1" className="w-9 h-9 rounded-lg bg-white border border-gray-200 text-gray-600 text-sm shadow-sm disabled:opacity-30">↓</button>
+                <button type="button" onClick={() => setRemoving(removing === idx ? null : idx)} className="h-9 px-2 rounded-lg bg-white border border-gray-200 text-gray-600 text-xs font-bold shadow-sm">빼기</button>
+              </div>
+            </div>
+            {removing === idx && (
+              <div className="flex gap-1.5 mb-2" data-remove-menu>
+                <button type="button" onClick={() => { if (running) cancelRestSounds(); update(s => ({ ...s, cardioRun: running ? null : s.cardioRun, items: s.items.filter((_, i) => i !== idx) })); setRemoving(null); setEditing(null); setRestEditing(null); }} className="text-xs font-bold bg-red-50 text-red-600 px-2.5 py-1.5 rounded-lg">뺄게요</button>
+                <button type="button" onClick={() => setRemoving(null)} className="text-xs font-bold text-gray-400 px-2 py-1.5">취소</button>
+              </div>
+            )}
+            <div className={`flex items-center gap-2 rounded-xl px-3 py-1.5 border ${c.done ? 'bg-green-50 border-green-200' : 'bg-white border-gray-200'}`}>
+              <span className="flex-1 min-w-0 text-sm font-bold text-gray-800" data-cardio-summary>{formatCardio(c) || '시간을 적어 주세요'}</span>
+              <button type="button" disabled={!(total > 0) || running} onClick={() => setCardio(idx, { done: !c.done })} aria-label={`${item.name} ${c.done ? '취소' : '완료'}`} data-cardio-done={c.done ? 'yes' : 'no'}
+                className={`w-10 h-10 shrink-0 rounded-full border-2 flex items-center justify-center text-lg font-bold disabled:opacity-40 ${c.done ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-gray-300'}`}>✓</button>
+            </div>
+            {!c.done && !type?.segments && (
+              <div className="mt-2 bg-[#f1f6f3] border border-[#a9c2b4] rounded-xl p-2.5 space-y-2">
+                {cardioField(idx, '시간', 'minutes', '분', [1, 5], 600)}
+                {type?.fields.includes('distanceKm') && cardioField(idx, '거리', 'distanceKm', 'km', [0.1, 1], 100)}
+                {type?.fields.includes('incline') && cardioField(idx, '경사', 'incline', '% 선택', [0.5], 30)}
+                {type?.fields.includes('level') && cardioField(idx, '강도', 'level', '단계 선택', [1], 30)}
+                {pace && <p className="text-xs text-gray-500">1km에 {formatPace(pace).replace('/km', '')}</p>}
+              </div>
+            )}
+            {!c.done && type?.segments && (
+              <div className="mt-2 bg-[#f1f6f3] border border-[#a9c2b4] rounded-xl p-2.5 space-y-1.5" data-cardio-segments>
+                {c.segments.map((g, j) => (
+                  <div key={j} className="flex items-center gap-1" data-cardio-segment={j}>
+                    <span className="w-4 shrink-0 text-[11px] font-bold text-gray-400 text-center">{j + 1}</span>
+                    <button type="button" aria-label={`${j + 1}구간 1분 줄이기`} disabled={running} onClick={() => setSegment(idx, j, { minutes: Math.max(0.5, g.minutes <= 1 ? 0.5 : round1(g.minutes - 1)) })} className="w-8 h-10 shrink-0 rounded-lg bg-white border-2 border-[#6d84aa] text-[#465f87] font-bold disabled:opacity-40">−</button>
+                    <span className="flex-1 min-w-0 text-center text-base font-bold leading-none">{round1(g.minutes)}<span className="block text-[10px] font-normal text-gray-500 mt-0.5">분</span></span>
+                    <button type="button" aria-label={`${j + 1}구간 1분 늘리기`} disabled={running} onClick={() => setSegment(idx, j, { minutes: Math.min(180, g.minutes < 1 ? 1 : round1(g.minutes + 1)) })} className="w-8 h-10 shrink-0 rounded-lg bg-white border-2 border-[#6d84aa] text-[#465f87] font-bold disabled:opacity-40">+</button>
+                    <span className="w-0.5 shrink-0"></span>
+                    <button type="button" aria-label={`${j + 1}구간 1단계 줄이기`} onClick={() => setSegment(idx, j, { level: Math.max(0, g.level - 1) })} className="w-8 h-10 shrink-0 rounded-lg bg-white border-2 border-[#6d927c] text-[#426a56] font-bold">−</button>
+                    <span className="flex-1 min-w-0 text-center text-base font-bold leading-none">{g.level}<span className="block text-[10px] font-normal text-gray-500 mt-0.5 whitespace-nowrap">단계</span></span>
+                    <button type="button" aria-label={`${j + 1}구간 1단계 늘리기`} onClick={() => setSegment(idx, j, { level: Math.min(30, g.level + 1) })} className="w-8 h-10 shrink-0 rounded-lg bg-white border-2 border-[#6d927c] text-[#426a56] font-bold">+</button>
+                    <button type="button" aria-label={`${j + 1}구간 지우기`} disabled={running || c.segments.length === 1} onClick={() => setCardio(idx, { segments: c.segments.filter((_, k) => k !== j) })} className="w-6 h-10 shrink-0 text-gray-400 disabled:opacity-20">✕</button>
+                  </div>
+                ))}
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {pair && <button type="button" disabled={running || c.segments.length > MAX_CARDIO_SEGMENTS - 2} onClick={() => setCardio(idx, { segments: [...c.segments, ...pair] })} data-cardio-pair className="text-xs font-bold px-2.5 py-2 rounded-lg bg-white border border-[#6d927c] text-[#426a56] disabled:opacity-40">+ 한 쌍 더 ({pair.map(x => `${round1(x.minutes)}분 ${x.level}단계`).join(' · ')})</button>}
+                  <button type="button" disabled={running || c.segments.length >= MAX_CARDIO_SEGMENTS} onClick={() => setCardio(idx, { segments: [...c.segments, { ...c.segments[c.segments.length - 1] }] })} data-cardio-segment-add className="text-xs font-bold px-2.5 py-2 rounded-lg bg-white border border-gray-300 text-gray-600 disabled:opacity-40">+ 구간</button>
+                </div>
+                {!session.editLogId && (running
+                  ? <button type="button" onClick={() => setCardioSmall(false)} className="w-full py-2.5 rounded-xl bg-green-700 text-white text-sm font-bold" data-cardio-run-open>⏱ 타이머 크게 보기</button>
+                  : <button type="button" disabled={!!session.cardioRun} onClick={() => { unlockWorkoutAudio(); cancelRestSounds(); setCardioSmall(false); update(s => ({ ...s, rest: null, cardioRun: { uid: item.uid, startedAt: Date.now(), pausedAt: null } })); }} data-cardio-run-start className="w-full py-2.5 rounded-xl bg-green-600 text-white text-sm font-bold disabled:opacity-40">⏱ 구간 타이머 시작 · {total}분</button>)}
+              </div>
+            )}
+          </div>
+        );
+      };
+      // ★ v0.7.2 구간 타이머 화면
+      const runState = session.cardioRun ? cardioRunState(session, now) : null;
+      const pauseRun = () => update(s => {
+        const r = s.cardioRun; if (!r) return s;
+        return { ...s, cardioRun: r.pausedAt ? { ...r, startedAt: r.startedAt + (Date.now() - r.pausedAt), pausedAt: null } : { ...r, pausedAt: Date.now() } };
+      });
+      const stopRun = () => { cancelRestSounds(); update(s => finishCardioRun(s, Date.now())); };
+      const runScreen = runState && !runState.finished && !cardioSmall && ReactDOM.createPortal(
+        <div className="fixed inset-0 z-[95] bg-gray-900 text-white overflow-y-auto" role="dialog" aria-label="구간 타이머" data-cardio-run>
+          <div className="min-h-full max-w-lg landscape:max-w-5xl mx-auto flex flex-col justify-between gap-5 landscape:grid landscape:grid-cols-2 landscape:items-center px-5 pt-[calc(env(safe-area-inset-top)+16px)] pb-[calc(env(safe-area-inset-bottom)+20px)]">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-bold text-gray-300">{session.items[runState.idx].name} · {runState.seg + 1}/{runState.segments.length}구간</span>
+                <button type="button" onClick={() => setCardioSmall(true)} data-cardio-run-small className="text-sm font-bold bg-gray-700 px-3.5 py-2.5 rounded-xl">작게 보기</button>
+              </div>
+              <div className="text-center">
+                <p className="text-[clamp(52px,10vh,96px)] font-extrabold tabular-nums leading-none text-green-400" data-cardio-run-clock>{formatClock(Math.ceil(runState.left))}</p>
+                <div className="h-3 bg-gray-700 rounded-full overflow-hidden mt-3"><div className="h-full bg-green-500 transition-all" style={{ width: `${Math.min(100, (runState.elapsed / runState.total) * 100)}%` }}></div></div>
+                <p className="text-xs text-gray-400 mt-1.5">전체 {formatClock(runState.elapsed)} / {formatClock(runState.total)}{runState.paused ? ' · 멈춤' : ''}</p>
+              </div>
+            </div>
+            <div className="space-y-4">
+              <div className="bg-slate-800 border-2 border-[#82a392] rounded-2xl p-4">
+                <p className="text-xs font-bold text-[#adc6b9]">지금</p>
+                <div className="flex items-center justify-between gap-2 mt-1">
+                  <button type="button" aria-label="지금 단계 1 줄이기" onClick={() => setSegment(runState.idx, runState.seg, { level: Math.max(0, runState.segments[runState.seg].level - 1) })} className="w-20 h-14 rounded-xl border-2 bg-[#426a56] border-[#77997f] text-lg font-bold active:scale-95">−1</button>
+                  <p className="text-4xl font-extrabold whitespace-nowrap" data-cardio-run-level>{runState.segments[runState.seg].level}<span className="text-lg">단계</span></p>
+                  <button type="button" aria-label="지금 단계 1 늘리기" onClick={() => setSegment(runState.idx, runState.seg, { level: Math.min(30, runState.segments[runState.seg].level + 1) })} className="w-20 h-14 rounded-xl border-2 bg-[#426a56] border-[#77997f] text-lg font-bold active:scale-95">+1</button>
+                </div>
+              </div>
+              <div className="bg-gray-800 border border-gray-700 rounded-2xl p-3.5" data-cardio-run-next>
+                <p className="text-xs font-bold text-gray-400">다음</p>
+                <p className="text-xl font-bold">{runState.segments[runState.seg + 1] ? `${round1(runState.segments[runState.seg + 1].minutes)}분 · ${runState.segments[runState.seg + 1].level}단계` : '마지막 구간이에요'}</p>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" onClick={() => { cancelRestSounds(); pauseRun(); }} data-cardio-run-pause className="py-3.5 rounded-2xl bg-gray-700 font-bold">{runState.paused ? '계속하기' : '잠깐 멈춤'}</button>
+                <button type="button" onClick={stopRun} data-cardio-run-stop className="py-3.5 rounded-2xl bg-green-600 font-bold">여기까지 했어요</button>
+              </div>
+            </div>
+          </div>
+        </div>, document.body);
       const lowerUndoBox = (item, idx) => (
         <div className="bg-blue-50 border border-blue-200 rounded-xl px-3 py-2 mb-2 flex items-center justify-between gap-2" data-lower-undo>
           <span className="text-xs font-bold text-blue-900">남은 {item.lowerUndo.sets.length}세트도 {item.lowerUndo.weight}kg으로 낮췄어요</span>
@@ -4181,6 +4589,13 @@
       return (
         <div className={`p-4 space-y-3 animate-fade-in ${restLeft > 0 && restSmall ? 'pb-40' : 'pb-8'}`} data-workout-run>
           {restScreen}
+          {runScreen}
+          {runState && !runState.finished && cardioSmall && (
+            <button type="button" onClick={() => setCardioSmall(false)} data-cardio-run-bar className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom)+136px)] z-40 max-w-lg mx-auto bg-green-800 text-white rounded-2xl shadow-2xl ring-2 ring-white px-4 py-3 flex items-center justify-between gap-2">
+              <span className="text-sm font-bold">지금 {runState.segments[runState.seg].level}단계{runState.segments[runState.seg + 1] ? ` → 다음 ${runState.segments[runState.seg + 1].level}단계` : ''}</span>
+              <span className="text-xl font-extrabold tabular-nums">{formatClock(Math.ceil(runState.left))}</span>
+            </button>
+          )}
           {session.plan?.comment && (
             <div className="bg-green-50 border border-green-200 rounded-2xl px-4 py-3 text-sm text-green-900 leading-relaxed" data-coach-comment>🗣 {session.plan.comment}</div>
           )}
@@ -4190,7 +4605,7 @@
               <span className="flex items-center gap-2">
                 <button type="button" onClick={toggleSound} data-sound-toggle aria-label={soundOn ? '카운트다운 소리 끄기' : '카운트다운 소리 켜기'}
                   className={`text-xs font-bold px-2 py-1 rounded-lg ${soundOn ? 'bg-green-50 text-green-700' : 'bg-gray-100 text-gray-400'}`}>{soundOn ? '🔔' : '🔕'}</button>
-                <span className="text-xs font-bold text-green-700">세트 {doneCount}/{totalCount}</span>
+                <span className="text-xs font-bold text-green-700">{totalCount > 0 || !session.items.some(isCardioItem) ? `세트 ${doneCount}/${totalCount}` : `유산소 ${session.items.filter(it => isCardioItem(it) && it.cardio.done).length}/${session.items.length}`}</span>
               </span>
             </div>
             {restLeft > 0 && restSmall && (
@@ -4226,8 +4641,13 @@
               </div>
             </div>
           )}
-          {session.items.map((item, idx) => (
-            <div key={itemKey(idx)} className={`bg-white rounded-3xl p-4 shadow-sm ${movedKey === item.key ? 'wk-moved' : ''}`} data-session-item={item.key} data-session-index={idx}>
+          {session.items.length > 1 && (
+            <div className="flex justify-end -mb-1">
+              <button type="button" onClick={() => { setExpandAll(!expandAll); setOpenItemId(null); }} data-expand-all className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-600">{expandAll ? '하는 종목만 펴기' : '모두 펴기'}</button>
+            </div>
+          )}
+          {session.items.map((item, idx) => !isItemOpen(idx) ? collapsedItem(item, idx) : isCardioItem(item) ? cardioCard(item, idx) : (
+            <div key={itemKey(idx)} className={`bg-white rounded-3xl p-4 shadow-sm ${movedKey === item.key ? 'wk-moved' : ''}`} data-session-item={item.key} data-session-index={idx} data-item-id={sessionItemId(session.items, idx)}>
               {/* ★ v0.7.1 제목 한 줄 / 지난번·휴식·이유 + 이동·빼기 한 줄 */}
               <div className="text-lg leading-snug" data-item-title>{itemTitle(item)}</div>
               <div className="flex items-center justify-between gap-2 mt-1 mb-2">
@@ -4319,7 +4739,10 @@
           {searchOpen ? searchPanel : (
             <button type="button" onClick={() => setSearchOpen(true)} className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm" data-add-exercise>+ 종목 넣기</button>
           )}
-          <button type="button" onClick={() => { setEditing(null); update(s => ({ ...s, stage: 'finish', rest: null })); window.scrollTo(0, 0); }} data-session-finish
+          {cardioOpen ? cardioPanel : (
+            <button type="button" onClick={() => setCardioOpen(true)} className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm" data-add-cardio>🏃 유산소 넣기</button>
+          )}
+          <button type="button" onClick={() => { setEditing(null); cancelRestSounds(); update(s => ({ ...(s.cardioRun ? finishCardioRun(s, Date.now()) : s), stage: 'finish', rest: null })); window.scrollTo(0, 0); }} data-session-finish
             className="w-full py-3.5 rounded-2xl bg-green-600 text-white font-bold">{session.editLogId ? '다 고쳤어요' : '운동 끝내기'}</button>
           {cancelBox}
           {undoToast}
@@ -4638,6 +5061,17 @@
                 ))}
               </div>
             </div>
+            <div className="bg-white rounded-3xl p-4 shadow-sm" data-place-cardio>
+              <h3 className="font-bold text-gray-800">🏃 유산소 기구</h3>
+              <p className="text-xs text-gray-500 mt-0.5 mb-2">{place.label}에 있는 것만 남기세요. 운동 중 "유산소 넣기"에 나와요.</p>
+              <div className="flex flex-wrap gap-1.5">
+                {CARDIO_TYPES.map(t => {
+                  const mine = cardioKeysFor(current, view); const on = mine.includes(t.key);
+                  return <button key={t.key} type="button" disabled={saving} aria-pressed={on} data-place-cardio-key={t.key} onClick={() => save({ ...current, cardio: { ...(current.cardio || {}), [view]: on ? mine.filter(k => k !== t.key) : [...mine, t.key] } })}
+                    className={`text-xs font-bold px-3 py-2 rounded-full border disabled:opacity-50 ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-400 border-gray-200'}`}>{on ? '✓ ' : ''}{t.label}</button>;
+                })}
+              </div>
+            </div>
             {!adding ? (
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" onClick={() => setAdding(true)} className="py-3 rounded-2xl bg-green-600 text-white font-bold text-sm">+ 종목 추가</button>
@@ -4722,7 +5156,7 @@
       return (
         <div className="p-4 space-y-4 animate-fade-in" data-workout-tab>
           <button type="button" data-workout-start
-            onClick={() => { let lastPlace = 'company'; try { lastPlace = localStorage.getItem('workoutLastPlace') === 'apartment' ? 'apartment' : 'company'; } catch { /* 기본 회사 */ } setSession({ version: 1, stage: 'pick', location: lastPlace, picked: [], items: [], skippedToday: [], rest: null, rating: null }); window.scrollTo(0, 0); }}
+            onClick={() => { let lastPlace = 'company'; try { lastPlace = localStorage.getItem('workoutLastPlace') === 'apartment' ? 'apartment' : 'company'; } catch { /* 기본 회사 */ } setSession({ version: 1, stage: 'pick', pickMode: null, location: lastPlace, picked: [], items: [], skippedToday: [], rest: null, rating: null }); window.scrollTo(0, 0); }}
             className="w-full bg-gradient-to-br from-green-600 to-emerald-600 text-white rounded-3xl p-5 text-left shadow-md active:scale-[0.98] transition">
             <span className="block font-extrabold text-xl">🏋️ 운동 시작</span>
             <span className="block text-sm text-green-50 mt-1">종목을 고르면 지난번 무게가 미리 채워져요. 세트마다 ✓만 누르세요.</span>
@@ -5003,6 +5437,20 @@
         const id = setTimeout(() => { notifyRestDone(rest.endsAt, workoutSoundOn); markNotified(); }, wait);
         return () => clearTimeout(id);
       }, [workoutSession?.rest?.endsAt, workoutSession?.rest?.notified, workoutSoundOn]);
+      // ★ v0.7.2 구간 타이머: 구간이 바뀔 때마다 소리·진동, 끝나면 했음으로 표시(어느 탭에 있든).
+      const [cardioTick, setCardioTick] = useState(0);
+      const cardioRunKey = workoutSession?.cardioRun ? JSON.stringify([workoutSession.cardioRun, (workoutSession.items || []).find(it => it.uid === workoutSession.cardioRun.uid)?.cardio?.segments?.map(x => x.minutes)]) : '';
+      useEffect(() => {
+        if (!cardioRunKey) return;
+        const st = cardioRunState(workoutSession, Date.now());
+        if (!st || st.finished) { setWorkoutSession(s => s && s.cardioRun ? finishCardioRun(s, Date.now()) : s); return; }
+        if (st.paused) return;
+        // 막 바뀐 구간의 종소리가 잘리지 않게 조금 뒤에 다음 소리를 예약한다.
+        const soundId = workoutSoundOn ? setTimeout(() => scheduleRestSounds(st.endsAt), cardioTick ? 2500 : 0) : null;
+        const id = setTimeout(() => { notifyRestDone(st.endsAt, workoutSoundOn); setCardioTick(t => t + 1); }, Math.max(0, st.endsAt - Date.now()) + 30);
+        return () => { clearTimeout(id); if (soundId) clearTimeout(soundId); };
+      }, [cardioRunKey, cardioTick, workoutSoundOn]);
+      useEffect(() => { if (!workoutSession) cancelRestSounds(); }, [!!workoutSession]);
       // 운동하는 동안 화면이 꺼지지 않게(지원하는 기기만). 다른 앱에 갔다 오면 다시 요청한다.
       const workoutRunning = workoutSession?.stage === 'run' && !workoutSession?.editLogId;
       useEffect(() => {
