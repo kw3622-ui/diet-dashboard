@@ -76,7 +76,7 @@ const prog = (logs) => plain(ctx.progressSets(ctx.exerciseSetHistory(logs, index
   assert.deepEqual(plain(ctx.nextSessionSet(items, 2)), { item: 0, set: 1 }, 'wraps around');
   assert.equal(ctx.nextSessionSet([{ sets: [{ done: true }] }], 0), null);
   const ses = cut('    function WorkoutSession(', '    function WorkoutTab(');
-  for (const t of ['ReactDOM.createPortal(', 'data-rest-screen', 'bg-gray-900', 'data-rest-small', 'data-rest-full', "localStorage.setItem('workoutRestSize'", 'data-rest-next', 'data-rest-fix', 'bg-green-800 text-white']) assert.ok(ses.includes(t), t);
+  for (const t of ['ReactDOM.createPortal(', 'data-rest-screen', 'bg-gray-900', 'data-rest-small', 'data-rest-full', 'data-rest-next', 'data-rest-fix', 'bg-green-800 text-white']) assert.ok(ses.includes(t), t);
   assert.ok(/s\.editLogId \|\| (s\.cardioRun \|\| )?!nextSessionSet\(s\.items, idx\)\) return \{ \.\.\.s, rest: null \};/.test(ses), 'no rest while editing a record or after the last set');
   assert.ok(!ses.includes('실패(목표 못 채움)'), 'failure button removed');
   assert.ok(ses.includes('(!setHasValue(it, sets[j]) || sets[j].auto)'), 'first-time copy follows further taps');

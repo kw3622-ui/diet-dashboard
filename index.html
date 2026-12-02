@@ -88,6 +88,7 @@
       imageUrl: (row.image_urls || []).join(','),
       rawInput: JSON.stringify(row.raw_input || {}),
       isAlcohol: !!row.is_alcohol,
+      alcoholInfo: row.alcohol_info || row.alcoholInfo || null, // ★ v0.7.4 술의 양
       followupQuestion: row.followup_question || null,
       followupAnswer: row.followup_answer || null,
       exerciseMeta: row.exercise_meta || row.exerciseMeta || null,
@@ -214,6 +215,123 @@
       else if (!cardio.length && item?.kind === 'cardio' && item?.input === 'cardio' && item?.minutes != null) cardio.push(`${item.minutes}분`);
       return { name: item?.name || '', text: sets.length ? sets.join(' · ') : cardio.join(' · ') };
     }).filter(line => line.name && line.text);
+
+    // ★ 술의 양(화면 v0.7.4, 서버 v0.0.28): 사용자가 적은 글에서 규칙으로 읽는다. 못 읽으면 사진 기록만 AI가 채운다.
+    // 기본 용량·도수는 흔한 제품 기준의 대략값이다(소주 1병 360ml 16.5% 등). 칼로리는 다루지 않는다.
+    const ALCOHOL_KINDS = [
+      { kind: '하이볼', re: /하이볼/, abv: 7, units: { 잔: 350, 캔: 350 }, def: '잔' },
+      { kind: '소주', re: /소주|참이슬|처음처럼|한라산|좋은데이/, abv: 16.5, units: { 병: 360, 잔: 50, 팩: 200 }, def: '병' },
+      { kind: '맥주', re: /맥주|생맥|라거|에일|기네스|칭타오|카스|테라|켈리|하이네켄|코젤|사포로|아사히|버드와이저|호가든|IPA/i, abv: 4.5, units: { 캔: 355, 병: 500, 잔: 500, 피처: 1600 }, def: '캔' },
+      { kind: '막걸리', re: /막걸리|동동주/, abv: 6, units: { 병: 750, 잔: 200, 사발: 300 }, def: '병' },
+      { kind: '와인', re: /와인|포도주|샴페인|스파클링/, abv: 12, units: { 병: 750, 잔: 150 }, def: '잔' },
+      { kind: '고량주', re: /고량주|연태|이과두|빼갈|백주/, abv: 40, units: { 잔: 30, 병: 500 }, def: '잔' },
+      { kind: '사케', re: /사케|청주|정종|매실주|복분자/, abv: 14, units: { 잔: 100, 병: 300, 도쿠리: 300 }, def: '잔' },
+      { kind: '위스키', re: /위스키|양주|코냑|브랜디|보드카|진토닉|데킬라|온더락|스트레이트|스트래이트/, abv: 40, units: { 잔: 30, 샷: 30, 병: 700 }, def: '잔' },
+      { kind: '칵테일', re: /칵테일|모히토|마가리타/, abv: 12, units: { 잔: 200 }, def: '잔' },
+    ];
+    const ALCOHOL_NUMBER = { 한: 1, 하나: 1, 두: 2, 둘: 2, 세: 3, 셋: 3, 네: 4, 넷: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 반: 0.5 };
+    const SOJU_BOTTLE_G = 360 * 0.165 * 0.789; // 소주 1병의 알코올 g(환산용)
+    const alcoholSummary = (items, source) => {
+      const totalMl = Math.round(items.reduce((n, x) => n + (x.ml || 0), 0));
+      const pureG = Math.round(items.reduce((n, x) => n + (x.ml || 0) * (x.abv || 0) / 100 * 0.789, 0));
+      return { version: 1, items, totalMl, pureG, sojuBottles: Math.round(pureG / SOJU_BOTTLE_G * 10) / 10, source, ...(items.some(x => x.unsure) ? { unsure: true } : {}) };
+    };
+    // 한 종류 뒤의 짧은 구간에서 양을 읽는다: "1병반", "640ml 1병", "반병", "2잔", "(알콜도수 10도) 300ml", "각 1병"
+    const readAlcoholAmount = (k, win, beforeAbv) => {
+      const abvMatch = win.match(/(\d+(?:\.\d+)?)\s*(도|%)/);
+      const abv = /무알[콜코]|논알[콜코]|0\.0/.test(win) ? 0 : abvMatch ? Number(abvMatch[1]) : beforeAbv ?? k.abv;
+      // "잔으로 하나"처럼 단위가 먼저 오면 "1잔"으로, "1/3병"은 소수로, "미리"는 ml로 바꿔 읽는다.
+      const body = win.replace(/(병|잔|캔)\s*(?:으로|로)?\s*(하나|둘|셋|넷)/, (m, u, n) => `${ALCOHOL_NUMBER[n]}${u}`)
+        .replace(/(\d+)\s*\/\s*(\d+)\s*(병|잔|캔)/, (m, a, b, u) => `${Math.round(Number(a) / Number(b) * 100) / 100}${u}`)
+        .replace(/미리|밀리/g, 'ml').replace(/\(?\s*(알[콜코]올?\s*)?도수\s*\d+(\.\d+)?\s*(도|%)\s*\)?|\d+(\.\d+)?\s*%/g, ' ');
+      const tokens = [...body.matchAll(/(\d+(?:\.\d+)?|한|두|세|네|다섯|여섯|일곱|여덟|반)\s*(병|잔|캔|피처|샷|팩|사발|도쿠리|개|ml|mL|ML|cc|CC|L|l|리터)(\s*반)?/g)];
+      if (!tokens.length) {
+        const bare = body.match(/^\s*(\d+(?:\.\d+)?)(?![\d.])/);
+        if (bare) { const amount = Number(bare[1]); const unit = amount >= 3 && k.units['잔'] ? '잔' : k.def; return { amount, unit, ml: amount * k.units[unit], abv, unsure: '단위 없음' }; }
+        return null;
+      }
+      let ml = null, count = null, unit = null;
+      tokens.forEach(t => {
+        const n = (ALCOHOL_NUMBER[t[1]] ?? Number(t[1])) + (t[3] ? 0.5 : 0);
+        const u = t[2];
+        if (/^(ml|cc|l|리터)$/i.test(u)) { if (ml == null) ml = /^(l|리터)$/i.test(u) ? n * 1000 : n; }
+        else if (count == null) { count = n; unit = u === '개' ? k.def : u; }
+      });
+      const each = /둘이|셋이|넷이|여럿이|나눠/.test(win) ? '나눠 마심' : null;
+      if (ml != null) {
+        const total = count != null && count > 1 && ['병', '캔', '팩'].includes(unit) ? ml * count : ml;
+        return { amount: count ?? Math.round(total) , unit: count != null ? unit : 'ml', ml: Math.round(total), abv, ...(each ? { unsure: each } : {}) };
+      }
+      const per = k.units[unit] || k.units[k.def];
+      return { amount: count, unit, ml: Math.round(count * per), abv, ...(each ? { unsure: each } : {}) };
+    };
+    const parseAlcoholPart = (src) => {
+      const hits = [];
+      ALCOHOL_KINDS.forEach(k => {
+        const re = new RegExp(k.re.source, k.re.flags.includes('i') ? 'gi' : 'g');
+        for (const m of src.matchAll(re)) {
+          if (hits.some(h => m.index >= h.start && m.index < h.end)) continue;
+          hits.push({ k, start: m.index, end: m.index + m[0].length });
+        }
+      });
+      hits.sort((a, b) => a.start - b.start);
+      const items = [];
+      hits.forEach((h, i) => {
+        const stop = Math.min(hits[i + 1]?.start ?? Infinity, h.end + 28);
+        let win = src.slice(h.end, stop);
+        const cut = win.search(/(?<!\d)\.|\.(?!\d)|,|(?<!\d)\/|\/(?!\d)|\n|그리고|랑|하고|\s와\s/);
+        if (cut >= 0) win = win.slice(0, cut);
+        const before = src.slice(Math.max(0, h.start - 8), h.start);
+        const beforeAbv = (before.match(/(\d+(?:\.\d+)?)\s*도\s*$/) || [])[1];
+        const amount = readAlcoholAmount(h.k, win, beforeAbv != null ? Number(beforeAbv) : undefined);
+        const nonAlcohol = /무알[콜코]|논알[콜코]/.test(src.slice(Math.max(0, h.start - 8), h.end + 8));
+        if (amount) items.push({ kind: h.k.kind, amount: amount.amount, unit: amount.unit, ml: amount.ml, abv: nonAlcohol ? 0 : amount.abv, ...(amount.unsure ? { unsure: amount.unsure } : {}) });
+        else items.push({ kind: h.k.kind, amount: null, unit: null, ml: null, abv: nonAlcohol ? 0 : h.k.abv, unsure: '양 없음' });
+      });
+      // 같은 종류가 두 번 나오고 한쪽에만 양이 있으면(예: "소주(알코올) ... 소주 1병") 양 있는 것만 남긴다.
+      const kept = items.filter(x => x.ml != null || !items.some(y => y !== x && y.kind === x.kind && y.ml != null));
+      const unique = kept.filter((x, i) => x.ml != null || kept.findIndex(y => y.kind === x.kind && y.ml == null) === i);
+      return unique;
+    };
+    const parseAlcoholText = (text) => {
+      const parts = String(text || '').split(' / ').map(parseAlcoholPart);
+      const byKind = new Map();
+      parts.forEach(list => {
+        const kinds = [...new Set(list.map(x => x.kind))];
+        kinds.forEach(kind => {
+          const mine = list.filter(x => x.kind === kind);
+          const ml = mine.reduce((n, x) => n + (x.ml || 0), 0);
+          const prev = byKind.get(kind);
+          if (!prev || ml > prev.ml) byKind.set(kind, { ml, items: mine });
+        });
+      });
+      const items = [];
+      [...byKind.values()].flatMap(v => v.items).forEach(x => {
+        const same = items.find(y => y.kind === x.kind && y.unit === x.unit && y.abv === x.abv && y.ml != null && x.ml != null && !y.unsure && !x.unsure);
+        if (same) { same.amount = Math.round((same.amount + x.amount) * 100) / 100; same.ml += x.ml; } else items.push({ ...x });
+      });
+      return items.length ? alcoholSummary(items, 'text') : null;
+    };
+    // AI가 사진에서 읽은 술(종류·수·단위)을 같은 표로 바꾼다.
+    const alcoholFromAi = (list) => {
+      const items = (Array.isArray(list) ? list : []).slice(0, 6).map(x => {
+        const k = ALCOHOL_KINDS.find(a => a.kind === String(x?.kind || '').trim()) || ALCOHOL_KINDS.find(a => a.re.test(String(x?.kind || '')));
+        const amount = Number(x?.amount);
+        const unit = k?.units[x?.unit] ? x.unit : (/^(ml|cc)$/i.test(String(x?.unit)) ? 'ml' : k?.def);
+        if (!k || !(amount > 0) || amount > (unit === 'ml' ? 5000 : 50)) return null;
+        const ml = unit === 'ml' ? amount : amount * k.units[unit];
+        return { kind: k.kind, amount, unit, ml: Math.round(ml), abv: k.abv };
+      }).filter(Boolean);
+      return items.length ? alcoholSummary(items, 'ai') : null;
+    };
+    // 기간 음주량(양을 적은 기록만 소주 환산). 없으면 빈 글자.
+    const alcoholAmountText = (logs) => {
+      const known = (logs || []).filter(l => l.isAlcohol && l.alcoholInfo?.items?.some(x => x.ml != null));
+      if (!known.length) return '';
+      const bottles = Math.round(known.reduce((n, l) => n + (Number(l.alcoholInfo.sojuBottles) || 0), 0) * 10) / 10;
+      return ` · 소주 환산 약 ${bottles}병`;
+    };
+    const formatAlcohol = (info) => (info?.items || []).map(x => x.ml == null ? `${x.kind}(양 모름)` : `${x.kind} ${x.unit === 'ml' ? `${x.ml}ml` : `${x.amount}${x.unit}${Math.round((ALCOHOL_KINDS.find(a => a.kind === x.kind)?.units[x.unit] || 0) * x.amount) !== x.ml ? `(${x.ml}ml)` : ''}`}${x.abv === 0 ? '(무알콜)' : ''}`).join(', ');
 
     // ★ v0.5.1 운동 종목 사전(exercise_library_v1.json). 종목 이름을 누르면 설명을 보여준다.
     // 기록 이름의 ": 총 3세트", "26회", 띄어쓰기 차이는 무시하고 이름·별칭으로 찾는다.
@@ -418,6 +536,7 @@
             sets: item.sets.map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, ...(s.target ? { target: s.target } : {}), ...(s.plan ? { plan: s.plan } : {}) })),
             // ★ v0.5.5 무게 올리기 판단용: 탭 기록인지, 평가, 실패 세트, 계획 세트 수
             coach: log?.exercise_meta?.detailSource === 'coach', rating: log?.exercise_meta?.session?.rating || null,
+            effort: item.effort || null,
             failed: item.sets.some(s => s.failed || setMissedTarget(s)), missed: item.sets.some(setMissedTarget), plannedSets: Number.isInteger(item.plannedSets) ? item.plannedSets : null,
           });
           history.set(entry.key, list);
@@ -561,7 +680,8 @@
       const keyMap = libraryKeyMap(index);
       const parts = SHORTCUT_GROUPS.map(g => {
         const withKeys = sessions.map(s => ({ date: s.date, keys: s.keys.filter(k => shortcutGroupOf(keyMap.get(k)) === g.key) })).filter(s => s.keys.length);
-        const pick = withKeys.find(s => s.keys.length >= 2) || withKeys[0];
+        // ★ v0.7.4 최근 3번 중 그 부위 종목이 가장 많았던 날(짧게 하나만 한 날 때문에 목록이 줄지 않게). 같으면 최근 것.
+        const pick = withKeys.slice(0, 3).reduce((best, x) => !best || x.keys.length > best.keys.length ? x : best, null);
         return pick ? { key: g.key, label: g.label, date: pick.date, keys: pick.keys } : null;
       }).filter(Boolean);
       const full = sessions.find(s => s.parts.length >= FULL_BODY_MIN_PARTS) || null;
@@ -644,11 +764,12 @@
         const found = cardioTypeOf(item.key) ? item.key : index?.get(normalizeExerciseKey(item.name))?.key;
         const at = `${log.log_date} ${log.log_time || ''}`;
         if (found === key && (!best || at > best.at)) best = { at, date: String(log.log_date), item };
+        // (평가는 makeCardioItem에서 지난번 줄에 붙인다)
       }));
       if (!best) return null;
       const { item } = best;
       const segments = cleanSegments(item.segments);
-      return { date: best.date, cardio: { minutes: Number(item.minutes), distanceKm: item.distanceKm ?? null, incline: item.incline ?? null, level: item.level ?? null, ...(segments.length ? { segments } : {}) } };
+      return { date: best.date, effort: item.effort || null, cardio: { minutes: Number(item.minutes), distanceKm: item.distanceKm ?? null, incline: item.incline ?? null, level: item.level ?? null, ...(segments.length ? { segments } : {}) } };
     };
     const makeCardioItem = (key, last, uid) => {
       const type = cardioTypeOf(key);
@@ -656,7 +777,7 @@
       const cardio = type.segments
         ? { done: false, segments: prev.segments?.length ? prev.segments.map(x => ({ ...x })) : [{ minutes: prev.minutes || 3, level: 5 }] }
         : { done: false, minutes: prev.minutes || type.minutes, ...Object.fromEntries(type.fields.map(k => [k, prev[k] ?? null])) };
-      return { kind: 'cardio', uid, key, name: type.label, equipment: 'cardio_machine', targets: [], input: 'cardio', restSec: 0, sets: [], last: last ? { date: last.date, text: formatCardio(last.cardio) } : null, cardio };
+      return { kind: 'cardio', uid, key, name: type.label, equipment: 'cardio_machine', targets: [], input: 'cardio', restSec: 0, sets: [], last: last ? { date: last.date, text: formatCardio(last.cardio) + (last.effort ? ` · ${effortLabel(last)}` : '') } : null, cardio };
     };
     // 한 쌍 더: 마지막 두 구간을 복사하고 빠른 쪽만 1단계 올린다.
     const nextSegmentPair = (segments) => {
@@ -699,10 +820,37 @@
       return {
         name: item.name, key: item.key, kind: 'cardio', targets: [], source: 'coach', equipment: 'cardio_machine', input: 'cardio',
         minutes: cardioMinutesOf(c), distanceKm: Number(c.distanceKm) > 0 ? round2(c.distanceKm) : null, paceSecPerKm: cardioPace(c), avgHeartRate: null,
+        ...(item.effort ? { effort: item.effort } : {}),
         ...(Number(c.incline) > 0 ? { incline: c.incline } : {}), ...(Number(c.level) > 0 ? { level: c.level } : {}), ...(Array.isArray(c.segments) ? { segments: cleanSegments(c.segments) } : {}),
       };
     };
     const isCardioItem = (item) => item?.kind === 'cardio';
+    // ★ v0.7.4 종목별 평가. 근력 4단계, 유산소 3단계. 끝낼 때의 전체 평가는 이것으로 대신한다.
+    const STRENGTH_EFFORTS = [['assisted', '도와줘서 성공'], ['grind', '혼자 겨우'], ['ok', '적당'], ['easy', '쉬움']];
+    const CARDIO_EFFORTS = [['hard', '힘듦'], ['ok', '적당'], ['easy', '쉬움']];
+    const effortLabel = (item) => [...STRENGTH_EFFORTS, ...CARDIO_EFFORTS].find(([v]) => v === item?.effort)?.[1] || '';
+    // 평가한 종목의 절반 이상이 힘들었으면 그날을 '힘든 날'로 본다(회복 시간 계산용).
+    const sessionRatingFromEfforts = (items) => {
+      const rated = (items || []).filter(it => it?.effort);
+      if (!rated.length) return null;
+      const hard = rated.filter(it => ['assisted', 'grind', 'hard'].includes(it.effort)).length;
+      if (hard * 2 >= rated.length) return 'hard';
+      return rated.every(it => it.effort === 'easy') ? 'easy' : 'ok';
+    };
+    // ★ v0.7.4 일시정지와 실제 운동 시간(멈춘 시간은 뺀다)
+    const activeWorkoutMs = (session, endMs) => {
+      const start = Date.parse(session?.startedAt) || endMs;
+      const pausing = session?.pausedAt && endMs > session.pausedAt ? endMs - session.pausedAt : 0;
+      return Math.max(0, endMs - start - (Number(session?.pausedMs) || 0) - pausing);
+    };
+    const pauseWorkout = (s, nowMs) => s.pausedAt ? s : { ...s, pausedAt: nowMs, cardioRun: s.cardioRun && !s.cardioRun.pausedAt ? { ...s.cardioRun, pausedAt: nowMs, byWorkout: true } : s.cardioRun };
+    const resumeWorkout = (s, nowMs) => {
+      if (!s.pausedAt) return s;
+      const d = Math.max(0, nowMs - s.pausedAt);
+      const run = s.cardioRun?.byWorkout ? { uid: s.cardioRun.uid, startedAt: s.cardioRun.startedAt + d, pausedAt: null } : s.cardioRun;
+      return { ...s, pausedAt: null, pausedMs: (Number(s.pausedMs) || 0) + d, rest: s.rest ? { ...s.rest, endsAt: s.rest.endsAt + d, notified: false } : s.rest, cardioRun: run };
+    };
+    const WORKOUT_IDLE_MS = 60 * 60 * 1000; // 마지막 기록 뒤 1시간이 지나 다시 열면 끝낼지 묻는다
     // ★ v0.7.3 운동 중 하는 종목만 펼치기: 종목마다 바뀌지 않는 이름, 다 했는지, 접혔을 때 한 줄
     const sessionItemId = (items, idx) => items[idx].uid || `${items[idx].key}:${items.slice(0, idx).filter(it => it.key === items[idx].key && !it.uid).length}`;
     const sessionItemDone = (item) => isCardioItem(item) ? !!item.cardio?.done : item.sets.length > 0 && item.sets.every(x => x.done);
@@ -720,9 +868,9 @@
         .filter(item => item.doneSets.length);
       const cardio = (session.items || []).filter(item => isCardioItem(item) && item.cardio?.done && cardioMinutesOf(item.cardio) > 0);
       const cardioMinutes = Math.round(cardio.reduce((n, item) => n + cardioMinutesOf(item.cardio), 0));
-      const startedMs = Date.parse(session.startedAt) || endedAtMs;
-      // 나중에 몰아서 적은 날은 유산소 시간보다 짧아지지 않게 한다.
-      const minutes = Math.max(1, cardioMinutes, Math.round((endedAtMs - startedMs) / 60000));
+      // 나중에 몰아서 적은 날은 유산소 시간보다 짧아지지 않게 한다. ★ v0.7.4 멈춘 시간은 뺀다.
+      const minutes = Math.max(1, cardioMinutes, Math.round(activeWorkoutMs(session, endedAtMs) / 60000));
+      const rating = session.rating || sessionRatingFromEfforts(session.items);
       const parts = [];
       items.forEach(item => {
         const label = EXERCISE_PARTS.find(p => p.key === String(item.targets?.[0] || '').split('.')[0])?.label;
@@ -742,7 +890,7 @@
         const diffText = diff == null ? '' : (diff === 0 ? ' (지난번과 같음)' : ` (지난번 ${diff > 0 ? '+' : ''}${diff}kg)`);
         bestText = ` · ${heaviest.item.name} 최고 ${heaviest.best.weight}kg×${heaviest.best.reps}${diffText}`;
       }
-      const ratingText = { easy: ' · 쉬웠어요', ok: ' · 적당했어요', hard: ' · 힘들었어요' }[session.rating] || '';
+      const ratingText = { easy: ' · 쉬웠어요', ok: ' · 적당했어요', hard: ' · 힘들었어요' }[rating] || '';
       return {
         category: '운동',
         log_date: session.date,
@@ -755,7 +903,8 @@
         exercise_meta: {
           version: 2, detailVersion: 2, detailSource: 'coach', location: session.location || null,
           session: {
-            startedAt: session.startedAt, endedAt: new Date(endedAtMs).toISOString(), minutes, rating: session.rating || null,
+            startedAt: session.startedAt, endedAt: new Date(endedAtMs).toISOString(), minutes, rating: rating || null,
+            ...(Number(session.pausedMs) > 0 ? { pausedMinutes: Math.round(session.pausedMs / 60000) } : {}),
             failedSets: items.reduce((n, item) => n + item.doneSets.filter(s => s.failed || setMissedTarget(s)).length, 0),
             skippedToday: (session.skippedToday || []).slice(0, 30),
             ...(session.plan ? { plan: session.plan } : {}),
@@ -764,6 +913,7 @@
             name: item.name, key: item.key, kind: 'strength', targets: item.targets, source: 'coach', equipment: item.equipment, input: item.input,
             // 계획했던 세트 수(체크 안 한 세트 포함). 일부러 덜 한 날을 다음 무게 판단에서 '실패'로 보지 않게 쓴다.
             plannedSets: item.sets.length,
+            ...(item.effort ? { effort: item.effort } : {}),
             sets: item.doneSets.map(s => ({ weight: item.input === 'hold' ? null : (s.weight ?? null), unit: 'kg', reps: item.input === 'hold' ? null : (s.reps ?? null), seconds: item.input === 'hold' ? (s.seconds ?? null) : null, ...(s.failed || setMissedTarget(s) ? { failed: true } : {}), ...(s.target ? { target: s.target } : {}), ...(s.plan ? { plan: s.plan } : {}) })),
           })),
         },
@@ -782,12 +932,13 @@
             const type = cardioTypeOf(item.key);
             const segments = cleanSegments(item.segments);
             const base = makeCardioItem(item.key, null, `edit${n}`);
-            return { ...base, cardio: { done: true, ...(type.segments && segments.length ? { segments } : type.segments ? { segments: [{ minutes: Number(item.minutes) || 1, level: 5 }] } : { minutes: Number(item.minutes) || 0, ...Object.fromEntries(type.fields.map(k => [k, item[k] ?? null])) }) } };
+            return { ...base, ...(item.effort ? { effort: item.effort } : {}), cardio: { done: true, ...(type.segments && segments.length ? { segments } : type.segments ? { segments: [{ minutes: Number(item.minutes) || 1, level: 5 }] } : { minutes: Number(item.minutes) || 0, ...Object.fromEntries(type.fields.map(k => [k, item[k] ?? null])) }) } };
           }
           const entry = byKey?.get(item.key) || null;
           return {
             key: item.key || ('custom:' + item.name), name: item.name, equipment: item.equipment || entry?.equipment || 'machine',
             targets: item.targets || entry?.targets || [], input: item.input || exerciseInputKind(entry), restSec: restSecondsFor(entry || { key: item.key }), last: null,
+            ...(item.effort ? { effort: item.effort } : {}),
             sets: (item.sets || []).map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, done: true, failed: !!s.failed && !s.target && !s.plan, ...(s.target ? { target: s.target } : {}), ...(s.plan ? { plan: s.plan } : {}) })),
           };
         }),
@@ -829,7 +980,7 @@
         });
         const at = logDateTimeMs(log);
         Object.entries(perGroup).forEach(([g, sets]) => {
-          if (!last[g] || at > last[g].at) last[g] = { at, date: String(log.log_date), sets, hard: log?.exercise_meta?.session?.rating === 'hard' };
+          if (!last[g] || at > last[g].at) last[g] = { at, date: String(log.log_date), sets, hard: log?.exercise_meta?.session?.rating === 'hard' || sessionRatingFromEfforts(items) === 'hard' };
         });
       }
       return SHORTCUT_GROUPS.map(g => {
@@ -883,15 +1034,18 @@
       const input = exerciseInputKind(entry);
       let sets = planned.sets.map(s => ({ ...s }));
       let change = 'hold'; let reason = '지난번 그대로';
-      const hardTwice = list.length >= 2 && list[0].rating === 'hard' && list[1].rating === 'hard';
+      // ★ v0.7.4 종목별 평가가 있으면 그것을 먼저 본다(도와줘서 두 번 연속이면 낮춤)
+      const hardTwice = list.length >= 2 && ((list[0].effort === 'assisted' && list[1].effort === 'assisted') || (!list[0].effort && !list[1].effort && list[0].rating === 'hard' && list[1].rating === 'hard'));
       if (alcohol) { change = 'hold'; reason = '어제 음주 · 무게 유지, 세트 1개 줄임'; }
       else if (hardTwice) { change = 'down'; reason = '"힘들었어요" 두 번 연속 · 약 10% 낮춤'; }
       else if (!last.coach) { reason = '지난번 그대로(예전 기록이라 평가 없음)'; }
+      else if (last.effort === 'assisted') { reason = '지난번 도와줘서 성공 · 유지'; }
+      else if (last.effort === 'grind') { reason = '지난번 혼자 겨우 · 유지'; }
       else if (last.missed) { reason = missedSetReason(last.sets); }
       else if (last.failed) { reason = '지난번 실패 세트가 있어 유지'; }
       else if (last.plannedSets != null && last.sets.length < last.plannedSets) { reason = '지난번 덜 해서 유지'; }
-      else if (last.rating === 'hard') { reason = '지난번 힘들었어요 · 유지'; }
-      else { change = 'up'; reason = '지난번 다 성공'; }
+      else if (!last.effort && last.rating === 'hard') { reason = '지난번 힘들었어요 · 유지'; }
+      else { change = 'up'; reason = last.effort === 'easy' ? '지난번 쉬움' : last.effort === 'ok' ? '지난번 적당' : '지난번 다 성공'; }
       if (change === 'up') {
         if (input === 'weight') { const step = weightStepFor(entry, location); sets = sets.map(s => ({ ...s, weight: roundWeight((Number(s.weight) || 0) + step) })); reason += ` · +${step}kg`; }
         else if (input === 'reps') { sets = sets.map(s => ({ ...s, reps: (Number(s.reps) || 0) + 1 })); reason += ' · +1회'; }
@@ -3557,12 +3711,12 @@
     function WorkoutBanner({ session, onOpen }) {
       const [now, setNow] = useState(Date.now());
       useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, []);
-      const elapsed = session.startedAt ? (now - Date.parse(session.startedAt)) / 1000 : 0;
-      const restLeft = session.rest?.endsAt ? (session.rest.endsAt - now) / 1000 : 0;
+      const elapsed = session.startedAt ? activeWorkoutMs(session, now) / 1000 : 0;
+      const restLeft = session.rest?.endsAt && !session.pausedAt ? (session.rest.endsAt - now) / 1000 : 0;
       return (
         <button type="button" onClick={onOpen} data-workout-banner
           className="w-full mb-3 flex items-center justify-between gap-2 bg-green-600 text-white rounded-xl px-3 py-2 text-sm font-bold">
-          <span>🏋️ {session.stage === 'pick' ? '운동 준비 중' : session.editLogId ? '운동 기록 고치는 중' : `운동 중 · ${Math.floor(elapsed / 60)}분`}{restLeft > 0 ? ` · 쉬는 시간 ${formatClock(restLeft)}` : ''}</span>
+          <span>🏋️ {session.stage === 'pick' ? '운동 준비 중' : session.editLogId ? '운동 기록 고치는 중' : `운동 ${session.pausedAt ? '멈춤' : '중'} · ${Math.floor(elapsed / 60)}분`}{restLeft > 0 ? ` · 쉬는 시간 ${formatClock(restLeft)}` : ''}</span>
           <span className="text-xs bg-white/20 rounded-lg px-2 py-1 whitespace-nowrap">돌아가기 ›</span>
         </button>
       );
@@ -3592,12 +3746,14 @@
       const [openParts, setOpenParts] = useState({}); // ★ v0.6.9 종목 고르기: 부위별 펴기(안 정했으면 고른 종목이 있는 부위만)
       const [movedKey, setMovedKey] = useState(null); // ★ v0.6.9 방금 옮긴 종목(잠깐 반짝임)
       // ★ v0.7.0 쉬는 시간 크기: 전체 화면(기본) / 작게. 이 기기에 기억한다.
-      const [restSmall, setRestSmall] = useState(() => { try { return localStorage.getItem('workoutRestSize') === 'small'; } catch { return false; } });
-      const changeRestSize = (small) => { setRestSmall(small); try { localStorage.setItem('workoutRestSize', small ? 'small' : 'full'); } catch { /* 기억 못 해도 동작 */ } };
+      // ★ v0.7.5 쉬는 화면 크기: 운동을 시작할 때마다 크게. 그 운동 안에서 작게 보기를 누르면 끝날 때까지 작게(진행 상태에 함께 저장).
+      const restSmall = !!session.restSmall;
+      const changeRestSize = (small) => update(s => ({ ...s, restSmall: small }));
       const [recoMoreOpen, setRecoMoreOpen] = useState(false); // ★ v0.7.3 추천 조건 펼치기
       const [recoAddOpen, setRecoAddOpen] = useState(false); // 추천에 종목 더 넣기
       const [openItemId, setOpenItemId] = useState(null); // ★ v0.7.3 직접 펼친 종목(없으면 아직 안 끝난 첫 종목)
       const [expandAll, setExpandAll] = useState(false);
+      const [reorderMode, setReorderMode] = useState(false); // ★ v0.7.4 순서 바꾸기
       const [cardioOpen, setCardioOpen] = useState(false); // ★ v0.7.2 유산소 고르는 칸
       const [cardioSmall, setCardioSmall] = useState(false); // 구간 타이머를 작게
       const [lastOpen, setLastOpen] = useState(null); // ★ v0.7.1 지난번·이유를 펼친 종목 key
@@ -3645,7 +3801,8 @@
       }) : null, [allLogs, index, places, session.location, reco.minutes, reco.condition, (reco.groups || []).join(), (reco.avoid || []).join(), yesterday, nowMinute]);
       const placeKeys = places[session.location] || [];
       const sessionKeys = (session.items || []).map(i => i.key);
-      const update = (fn) => setSession(s => fn(s));
+      // ★ v0.7.4 사용자가 무언가 하면 마지막 기록 시각을 남긴다(1시간 뒤 끝내기 안내용).
+      const update = (fn) => setSession(s => { const next = fn(s); return next === s ? s : { ...next, lastActiveAt: Date.now() }; });
       const updateItem = (idx, fn) => update(s => ({ ...s, items: s.items.map((it, i) => i === idx ? fn(it) : it) }));
       const updateSet = (idx, setIdx, patch) => updateItem(idx, it => {
         const sets = it.sets.map((st, j) => j === setIdx ? { ...st, ...patch, auto: false, lowered: false } : st);
@@ -4252,9 +4409,21 @@
 
       // ── 3. 끝내기
       if (session.stage === 'finish') {
-        const endMs = session.editLogId && session.editEndedAt ? Date.parse(session.editEndedAt) : Date.now();
+        const endMs = session.endAt || (session.editLogId && session.editEndedAt ? Date.parse(session.editEndedAt) : (session.pausedAt || Date.now()));
         const row = buildWorkoutLog(session, endMs);
         const unchecked = session.items.reduce((n, it) => n + it.sets.filter(s => !s.done && setHasValue(it, s)).length, 0);
+        const setEffort = (idx, value) => updateItem(idx, it => ({ ...it, effort: it.effort === value ? null : value }));
+        const effortChips = (item, idx) => (
+          <div data-effort={item.key}>
+            <p className="text-sm font-bold text-gray-700">{item.name}</p>
+            <div className="flex flex-wrap gap-1 mt-1">
+              {(isCardioItem(item) ? CARDIO_EFFORTS : STRENGTH_EFFORTS).map(([v, label]) => (
+                <button key={v} type="button" onClick={() => setEffort(idx, v)} aria-pressed={item.effort === v} data-effort-choice={v}
+                  className={`text-xs font-bold px-2.5 py-2 rounded-lg border ${item.effort === v ? 'bg-gray-800 text-white border-gray-800' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>
+              ))}
+            </div>
+          </div>
+        );
         const cardioLeft = session.items.filter(it => isCardioItem(it) && !it.cardio.done && cardioMinutesOf(it.cardio) > 0).length;
         const save = async () => { setSaving(true); await onSaveLog(session); setSaving(false); };
         return (
@@ -4273,15 +4442,12 @@
                   className="text-xs font-bold bg-white border border-amber-200 px-2.5 py-1.5 rounded-lg">모두 했음으로 표시</button>
               </div>
             )}
-            <div className="bg-white rounded-3xl p-4 shadow-sm">
-              <h3 className="font-bold text-gray-800 mb-2">오늘 운동은 어땠나요?</h3>
-              <div className="grid grid-cols-3 gap-2">
-                {[['easy', '쉬웠어요'], ['ok', '적당'], ['hard', '힘들었어요']].map(([v, label]) => (
-                  <button key={v} type="button" onClick={() => update(s => ({ ...s, rating: s.rating === v ? null : v }))} data-rating={v}
-                    className={`py-2.5 rounded-xl text-sm font-bold border ${session.rating === v ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>
-                ))}
+            {(() => { const unrated = session.items.filter(it => sessionItemDone(it) && !it.effort); return unrated.length > 0 && !session.editLogId && (
+              <div className="bg-white rounded-3xl p-4 shadow-sm space-y-3" data-finish-efforts>
+                <h3 className="font-bold text-gray-800">종목별로 어땠나요? <span className="text-xs font-normal text-gray-400">고르지 않아도 돼요</span></h3>
+                {unrated.slice(0, 8).map(it => <div key={sessionItemId(session.items, session.items.indexOf(it))}>{effortChips(it, session.items.indexOf(it), false)}</div>)}
               </div>
-            </div>
+            ); })()}
             {duplicates > 0 && !session.editLogId && (
               <p className="bg-blue-50 rounded-2xl p-3 text-sm text-blue-900" data-duplicate-warning>오늘 운동 기록이 이미 {duplicates}개 있어요. 같은 운동을 캡처로도 올렸다면 하나는 지워 주세요. 저장하면 따로 추가돼요.{session.items.some(it => isCardioItem(it) && it.cardio.done) ? ' 유산소 시간도 두 번 더해질 수 있어요.' : ''}</p>
             )}
@@ -4289,15 +4455,16 @@
               className="w-full py-3.5 rounded-2xl bg-green-600 text-white font-bold disabled:opacity-50">
               {saving ? '저장 중' : !row.ingredients.length ? '저장할 세트가 없어요' : (session.editLogId ? '고친 내용 저장' : (duplicates > 0 ? '따로 저장' : '기록 저장'))}
             </button>
-            <button type="button" onClick={() => { setCardioOpen(true); update(s => ({ ...s, stage: 'run' })); setTimeout(() => document.querySelector('[data-cardio-panel]')?.scrollIntoView({ block: 'center' }), 100); }} data-finish-cardio className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">🏃 유산소 넣기</button>
-            <button type="button" onClick={() => update(s => ({ ...s, stage: 'run' }))} className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">← 계속하기</button>
+            <button type="button" onClick={() => { setCardioOpen(true); update(s => ({ ...s, stage: 'run', endAt: null })); setTimeout(() => document.querySelector('[data-cardio-panel]')?.scrollIntoView({ block: 'center' }), 100); }} data-finish-cardio className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">🏃 유산소 넣기</button>
+            <button type="button" onClick={() => update(s => ({ ...s, stage: 'run', endAt: null }))} className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">← 계속하기</button>
           </div>
         );
       }
 
       // ── 2. 진행
-      const elapsed = session.startedAt ? (now - Date.parse(session.startedAt)) / 1000 : 0;
-      const restLeft = session.rest?.endsAt ? (session.rest.endsAt - now) / 1000 : 0;
+      const elapsed = session.startedAt ? activeWorkoutMs(session, now) / 1000 : 0;
+      const nowEff = session.pausedAt || now; // 멈춘 동안 쉬는 시간도 그대로
+      const restLeft = session.rest?.endsAt ? (session.rest.endsAt - nowEff) / 1000 : 0;
       const doneCount = session.items.reduce((n, it) => n + it.sets.filter(s => s.done).length, 0);
       const totalCount = session.items.reduce((n, it) => n + it.sets.length, 0);
       const removeItem = (idx, forever) => {
@@ -4315,7 +4482,7 @@
         if (j < 0 || j >= session.items.length) return;
         moveAnchorRef.current = { index: j, dir, top: button ? button.getBoundingClientRect().top : null };
         setMovedKey(session.items[idx].key);
-        setOpenItemId(sessionItemId(session.items, idx));
+        if (!reorderMode) setOpenItemId(sessionItemId(session.items, idx));
         // 열어 둔 입력창·쉬는 시간·빼기 메뉴는 종목을 따라간다.
         const follow = (i) => i === idx ? j : i === j ? idx : i;
         setEditing(e => e ? { ...e, item: follow(e.item) } : e);
@@ -4359,21 +4526,44 @@
             className="block w-full truncate text-left text-gray-500 py-0.5">{lastWeeksAgo(item.last.date, session.date)}{text || `${Number(item.last.date.slice(5, 7))}/${Number(item.last.date.slice(8, 10))}`}</button>
         );
       };
+      // ── ★ v0.7.4 일시정지, 1시간 뒤 끝내기, 종목별 평가
+      const togglePause = () => { cancelRestSounds(); update(s => s.pausedAt ? resumeWorkout(s, Date.now()) : pauseWorkout(s, Date.now())); };
+      const lastActiveMs = session.lastActiveAt || Date.parse(session.startedAt) || now;
+      const idleTooLong = !session.editLogId && now - lastActiveMs > WORKOUT_IDLE_MS;
+      const lastActiveText = (() => { const d = new Date(lastActiveMs); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; })();
+      const endAtLastActive = () => {
+        cancelRestSounds(); setEditing(null);
+        update(s => ({ ...(s.cardioRun ? finishCardioRun(s, lastActiveMs) : s), stage: 'finish', rest: null, endAt: lastActiveMs }));
+        window.scrollTo(0, 0);
+      };
+      const setEffort = (idx, value) => updateItem(idx, it => ({ ...it, effort: it.effort === value ? null : value }));
+      const effortChips = (item, idx, dark) => (
+        <div className={`flex flex-wrap items-center gap-1 ${dark ? 'mt-2' : 'mt-1.5'}`} data-effort={item.key}>
+          <span className={`text-xs font-bold mr-0.5 ${dark ? 'text-gray-300' : 'text-gray-500'}`}>{dark ? `${item.name} 어땠어요?` : '어땠어요?'}</span>
+          {(isCardioItem(item) ? CARDIO_EFFORTS : STRENGTH_EFFORTS).map(([v, label]) => (
+            <button key={v} type="button" onClick={(e) => { e.stopPropagation(); setEffort(idx, v); setRestTouchedAt(Date.now()); }} aria-pressed={item.effort === v} data-effort-choice={v}
+              className={`text-xs font-bold px-2.5 py-2 rounded-lg border ${item.effort === v ? (dark ? 'bg-gray-100 text-gray-900 border-gray-100' : 'bg-gray-800 text-white border-gray-800') : (dark ? 'bg-gray-700 text-gray-200 border-gray-600' : 'bg-white text-gray-600 border-gray-200')}`}>{label}</button>
+          ))}
+        </div>
+      );
       // ── ★ v0.7.3 하는 종목만 펼치기: 직접 연 종목, 없으면 아직 안 끝난 첫 종목. 끝난 종목은 한 줄.
       const openId = openItemId && session.items.some((_, i) => sessionItemId(session.items, i) === openItemId) ? openItemId : autoOpenId;
       const isItemOpen = (idx) => expandAll || sessionItemId(session.items, idx) === openId;
       const collapsedItem = (item, idx) => {
         const id = sessionItemId(session.items, idx); const done = sessionItemDone(item);
         return (
-          <button key={id} type="button" onClick={() => { setOpenItemId(id); setExpandAll(false); }} data-item-id={id} data-item-collapsed data-session-index={idx}
+          <div key={id}>
+          <button type="button" onClick={() => { setOpenItemId(id); setExpandAll(false); }} data-item-id={id} data-item-collapsed data-session-index={idx}
             className={`w-full flex items-center gap-3 rounded-2xl px-4 py-3 text-left shadow-sm ${done ? 'bg-green-50' : 'bg-white'} ${movedKey === item.key ? 'wk-moved' : ''}`}>
             <span className={`w-6 h-6 shrink-0 rounded-full flex items-center justify-center text-xs font-bold ${done ? 'bg-green-600 text-white' : 'border-2 border-gray-300 text-transparent'}`}>✓</span>
             <span className="min-w-0 flex-1">
               <span className={`block truncate text-sm font-bold ${done ? 'text-green-900' : 'text-gray-800'}`}>{isCardioItem(item) ? `${cardioTypeOf(item.key)?.icon || ''} ` : ''}{item.name}</span>
-              <span className="block truncate text-xs text-gray-500">{sessionItemLine(item)}</span>
+              <span className="block truncate text-xs text-gray-500">{sessionItemLine(item)}{item.effort ? ` · ${effortLabel(item)}` : ''}</span>
             </span>
             <span className="shrink-0 text-gray-300" aria-hidden="true">›</span>
           </button>
+          {done && !item.effort && !session.editLogId && <div className="px-2">{effortChips(item, idx)}</div>}
+          </div>
         );
       };
       // ── ★ v0.7.2 유산소 카드
@@ -4418,6 +4608,7 @@
               <button type="button" disabled={!(total > 0) || running} onClick={() => setCardio(idx, { done: !c.done })} aria-label={`${item.name} ${c.done ? '취소' : '완료'}`} data-cardio-done={c.done ? 'yes' : 'no'}
                 className={`w-10 h-10 shrink-0 rounded-full border-2 flex items-center justify-center text-lg font-bold disabled:opacity-40 ${c.done ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-gray-300'}`}>✓</button>
             </div>
+            {c.done && effortChips(item, idx)}
             {!c.done && !type?.segments && (
               <div className="mt-2 bg-[#f1f6f3] border border-[#a9c2b4] rounded-xl p-2.5 space-y-2">
                 {cardioField(idx, '시간', 'minutes', '분', [1, 5], 600)}
@@ -4455,7 +4646,7 @@
         );
       };
       // ★ v0.7.2 구간 타이머 화면
-      const runState = session.cardioRun ? cardioRunState(session, now) : null;
+      const runState = session.cardioRun ? cardioRunState(session, nowEff) : null;
       const pauseRun = () => update(s => {
         const r = s.cardioRun; if (!r) return s;
         return { ...s, cardioRun: r.pausedAt ? { ...r, startedAt: r.startedAt + (Date.now() - r.pausedAt), pausedAt: null } : { ...r, pausedAt: Date.now() } };
@@ -4574,6 +4765,7 @@
                   </div>
                 )}
               </div>
+              {restItem && sessionItemDone(restItem) && effortChips(restItem, restFromIdx, true)}
               {restSet?.done && (
                 <div className="bg-gray-800 border border-gray-700 rounded-2xl p-3" data-rest-fix>
                   <div className="flex items-center justify-between gap-2">
@@ -4599,10 +4791,27 @@
           {session.plan?.comment && (
             <div className="bg-green-50 border border-green-200 rounded-2xl px-4 py-3 text-sm text-green-900 leading-relaxed" data-coach-comment>🗣 {session.plan.comment}</div>
           )}
+          {idleTooLong && (
+            <div className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5" data-workout-idle>
+              <p className="text-sm font-bold text-amber-900">마지막 기록({lastActiveText}) 뒤로 1시간 넘게 지났어요.</p>
+              <p className="text-xs text-amber-800 mt-0.5">운동을 그때 끝낸 것으로 할까요? 그 뒤 시간은 운동 시간에 넣지 않아요.</p>
+              <div className="flex gap-1.5 mt-2">
+                <button type="button" onClick={endAtLastActive} data-workout-idle-end className="flex-1 py-2.5 rounded-xl bg-green-600 text-white text-sm font-bold">그때 끝내기</button>
+                <button type="button" onClick={() => update(s => ({ ...s }))} data-workout-idle-continue className="flex-1 py-2.5 rounded-xl bg-white border border-amber-200 text-amber-900 text-sm font-bold">계속하기</button>
+              </div>
+            </div>
+          )}
+          {session.pausedAt && (
+            <button type="button" onClick={togglePause} className="w-full flex items-center justify-between bg-amber-100 text-amber-900 rounded-2xl px-4 py-3 text-sm font-bold" data-workout-paused>
+              <span>⏸ 멈춤 · {formatClock((now - session.pausedAt) / 1000)}</span><span className="bg-white rounded-lg px-3 py-1.5">계속하기</span>
+            </button>
+          )}
           <div className="bg-white rounded-2xl shadow-sm px-4 py-2.5" data-run-status>
             <div className="flex items-center justify-between text-sm">
               <span className="font-bold text-gray-800">{session.editLogId ? '✏️ 기록 고치기' : `⏱ ${formatClock(elapsed)}`} · {WORKOUT_PLACE_LABELS[session.location]}</span>
               <span className="flex items-center gap-2">
+                {!session.editLogId && <button type="button" onClick={togglePause} data-workout-pause aria-label={session.pausedAt ? '운동 계속하기' : '운동 시간 멈추기'}
+                  className={`text-xs font-bold px-2 py-1 rounded-lg ${session.pausedAt ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-600'}`}>{session.pausedAt ? '▶' : '⏸'}</button>}
                 <button type="button" onClick={toggleSound} data-sound-toggle aria-label={soundOn ? '카운트다운 소리 끄기' : '카운트다운 소리 켜기'}
                   className={`text-xs font-bold px-2 py-1 rounded-lg ${soundOn ? 'bg-green-50 text-green-700' : 'bg-gray-100 text-gray-400'}`}>{soundOn ? '🔔' : '🔕'}</button>
                 <span className="text-xs font-bold text-green-700">{totalCount > 0 || !session.items.some(isCardioItem) ? `세트 ${doneCount}/${totalCount}` : `유산소 ${session.items.filter(it => isCardioItem(it) && it.cardio.done).length}/${session.items.length}`}</span>
@@ -4642,11 +4851,24 @@
             </div>
           )}
           {session.items.length > 1 && (
-            <div className="flex justify-end -mb-1">
-              <button type="button" onClick={() => { setExpandAll(!expandAll); setOpenItemId(null); }} data-expand-all className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-600">{expandAll ? '하는 종목만 펴기' : '모두 펴기'}</button>
+            <div className="flex justify-end gap-1.5 -mb-1">
+              <button type="button" onClick={() => { setReorderMode(!reorderMode); setExpandAll(false); }} data-reorder-toggle className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border ${reorderMode ? 'bg-gray-800 text-white border-gray-800' : 'bg-white border-gray-200 text-gray-600'}`}>{reorderMode ? '순서 완료' : '순서 바꾸기'}</button>
+              {!reorderMode && <button type="button" onClick={() => { setExpandAll(!expandAll); setOpenItemId(null); }} data-expand-all className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-600">{expandAll ? '하는 종목만 펴기' : '모두 펴기'}</button>}
             </div>
           )}
-          {session.items.map((item, idx) => !isItemOpen(idx) ? collapsedItem(item, idx) : isCardioItem(item) ? cardioCard(item, idx) : (
+          {reorderMode && session.items.map((item, idx) => (
+            <div key={sessionItemId(session.items, idx)} className={`flex items-center gap-2 bg-white rounded-2xl pl-3 pr-2 py-2 shadow-sm ${movedKey === item.key ? 'wk-moved' : ''}`} data-session-index={idx} data-reorder-row>
+              <span className="w-4 shrink-0 text-xs font-bold text-gray-400 text-center">{idx + 1}</span>
+              {/* ★ v0.7.5 그림(누르면 동작이 움직임)과 이름·ⓘ(누르면 설명)로 어떤 종목인지 확인 */}
+              <ExerciseThumb entry={entryFor(item.key) || { equipment: item.equipment }} library={library} />
+              {entryFor(item.key) && !entryFor(item.key).custom
+                ? <button type="button" onClick={() => onShowInfo(entryFor(item.key))} data-reorder-info className="min-w-0 flex-1 text-left text-sm font-bold text-gray-800 leading-snug"><span className="line-clamp-2">{item.name} <span className="text-gray-400 font-normal">ⓘ</span></span></button>
+                : <span className="min-w-0 flex-1 text-sm font-bold text-gray-800 leading-snug line-clamp-2">{item.name}</span>}
+              <button type="button" onClick={e => move(idx, -1, e.currentTarget)} disabled={idx === 0} aria-label={`${item.name} 위로`} data-move="-1" className="w-11 h-11 rounded-xl bg-white border border-gray-200 text-gray-700 shadow-sm disabled:opacity-30">↑</button>
+              <button type="button" onClick={e => move(idx, 1, e.currentTarget)} disabled={idx === session.items.length - 1} aria-label={`${item.name} 아래로`} data-move="1" className="w-11 h-11 rounded-xl bg-white border border-gray-200 text-gray-700 shadow-sm disabled:opacity-30">↓</button>
+            </div>
+          ))}
+          {!reorderMode && session.items.map((item, idx) => !isItemOpen(idx) ? collapsedItem(item, idx) : isCardioItem(item) ? cardioCard(item, idx) : (
             <div key={itemKey(idx)} className={`bg-white rounded-3xl p-4 shadow-sm ${movedKey === item.key ? 'wk-moved' : ''}`} data-session-item={item.key} data-session-index={idx} data-item-id={sessionItemId(session.items, idx)}>
               {/* ★ v0.7.1 제목 한 줄 / 지난번·휴식·이유 + 이동·빼기 한 줄 */}
               <div className="text-lg leading-snug" data-item-title>{itemTitle(item)}</div>
@@ -4726,6 +4948,7 @@
                   );
                 })}
               </div>
+              {sessionItemDone(item) && effortChips(item, idx)}
               <div className="flex gap-2 mt-2">
                 <button type="button" onClick={() => updateItem(idx, it => { const lastSet = it.sets[it.sets.length - 1] || emptySet(); return { ...it, sets: [...it.sets, { ...emptySet(), weight: lastSet.weight, reps: lastSet.reps, seconds: lastSet.seconds }] }; })}
                   className="text-xs font-bold text-green-700 bg-green-50 px-2.5 py-1.5 rounded-lg">+ 세트</button>
@@ -5422,7 +5645,7 @@
       }, [workoutSession, workoutStoreKey]);
       // 쉬는 시간 카운트다운 소리 예약: 시작·±10초 때 다시 예약, 건너뛰기·끝내기·소리 끄기 때 취소.
       const workoutSoundOn = restSoundOn(profile?.workoutPlaces);
-      const restEndsAt = workoutSession?.rest?.endsAt || null;
+      const restEndsAt = workoutSession?.pausedAt ? null : (workoutSession?.rest?.endsAt || null);
       useEffect(() => {
         if (!restEndsAt || !workoutSoundOn) { cancelRestSounds(); return; }
         scheduleRestSounds(restEndsAt);
@@ -5430,13 +5653,13 @@
       // 쉬는 시간이 끝나면 한 번 알린다(어느 탭에 있든).
       useEffect(() => {
         const rest = workoutSession?.rest;
-        if (!rest || rest.notified) return;
+        if (!rest || rest.notified || workoutSession?.pausedAt) return;
         const markNotified = () => setWorkoutSession(s => s && s.rest ? { ...s, rest: { ...s.rest, notified: true } } : s);
         const wait = rest.endsAt - Date.now();
         if (wait <= 0) { if (wait > -5000) notifyRestDone(rest.endsAt, workoutSoundOn); markNotified(); return; }
         const id = setTimeout(() => { notifyRestDone(rest.endsAt, workoutSoundOn); markNotified(); }, wait);
         return () => clearTimeout(id);
-      }, [workoutSession?.rest?.endsAt, workoutSession?.rest?.notified, workoutSoundOn]);
+      }, [workoutSession?.rest?.endsAt, workoutSession?.rest?.notified, workoutSession?.pausedAt, workoutSoundOn]);
       // ★ v0.7.2 구간 타이머: 구간이 바뀔 때마다 소리·진동, 끝나면 했음으로 표시(어느 탭에 있든).
       const [cardioTick, setCardioTick] = useState(0);
       const cardioRunKey = workoutSession?.cardioRun ? JSON.stringify([workoutSession.cardioRun, (workoutSession.items || []).find(it => it.uid === workoutSession.cardioRun.uid)?.cardio?.segments?.map(x => x.minutes)]) : '';
@@ -6440,7 +6663,7 @@
 
       // ★ v0.5.4 탭에서 한 운동을 logs에 바로 저장(AI 없음). 고치기면 그 줄을 바꾼다.
       const saveWorkoutSessionLog = async (ws) => {
-        const endMs = ws.editLogId && ws.editEndedAt ? Date.parse(ws.editEndedAt) : Date.now();
+        const endMs = ws.endAt || (ws.editLogId && ws.editEndedAt ? Date.parse(ws.editEndedAt) : (ws.pausedAt || Date.now()));
         const row = buildWorkoutLog(ws, endMs);
         if (!row.ingredients.length) return false;
         const { error } = ws.editLogId
@@ -7179,7 +7402,7 @@
 
         let summaryLines = logs.map(l => {
           if (l.category === '생체기록') return `[${l.time}] 생체: ${Array.isArray(l.ingredients) ? l.ingredients.join(', ') : l.ingredients}`;
-          return `[${l.time}] [${l.category}] ${l.foodName}: ${Array.isArray(l.ingredients) ? l.ingredients.join(', ') : l.ingredients}`;
+          return `[${l.time}] [${l.category}] ${l.foodName}: ${Array.isArray(l.ingredients) ? l.ingredients.join(', ') : l.ingredients}${l.isAlcohol && l.alcoholInfo?.items?.length ? ` (음주량: ${formatAlcohol(l.alcoholInfo)})` : ''}`;
         });
         intakeDayChecks.forEach(c => {
           const item = intakeItems.find(i => i.id === c.item_id);
@@ -8163,7 +8386,7 @@
                       <div className="flex-1 min-w-0 flex flex-col justify-start">
                         <div className="flex justify-between items-start mb-1">
                           <span className={`text-xs font-bold px-2 py-1 rounded-md flex items-center gap-1 ${isEx ? 'bg-green-100 text-green-700' : (isBio ? 'bg-red-100 text-red-700' : (isSupp ? 'bg-violet-100 text-violet-700' : 'bg-gray-100 text-gray-600'))}`}>
-                            {log.category} • {getRecordTimeLabel(log.category)} {log.time} {log.isAlcohol && <span className="text-[10px]">🍺</span>}
+                            {log.category} • {getRecordTimeLabel(log.category)} {log.time} {log.isAlcohol && <span className="text-[10px]">🍺</span>}{log.isAlcohol && log.alcoholInfo?.items?.length > 0 && <span className="ml-1 text-[11px] font-bold text-orange-600" data-log-alcohol>{formatAlcohol(log.alcoholInfo)}</span>}
                           </span>
 
                           {deleteConfirmId === log.id ? (
@@ -8622,7 +8845,7 @@
                           {getDaysArray().filter((_, i) => {
                              const d = parseDate(activeRange.start); d.setDate(d.getDate() + i);
                              return periodLogs.some(l => l.date === formatDate(d) && l.isAlcohol);
-                          }).length}일 음주
+                          }).length}일 음주{alcoholAmountText(periodLogs)}
                         </span>
                       </h3>
                       <div className="flex justify-between items-center px-1">
@@ -8685,6 +8908,7 @@
                           {new Set(periodLogs.filter(l => l.isAlcohol).map(l => l.date)).size}
                           <span className="text-sm font-bold text-gray-400 ml-1">일</span>
                         </div>
+                        {alcoholAmountText(periodLogs) && <p className="text-[11px] font-bold text-orange-600 mt-1" data-month-alcohol>{alcoholAmountText(periodLogs).replace(' · ', '')}</p>}
                       </div>
                     </div>
 
