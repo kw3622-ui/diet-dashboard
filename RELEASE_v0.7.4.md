@@ -39,7 +39,8 @@ v0.7.3(운영)을 바탕으로 합니다. 술의 양은 DB 칸 하나(`alcohol_i
 ## 배포 (2026-12-02)
 
 - DB `alcohol_info_v0.7.4.sql` 적용(칸·제약 확인, 채워진 행 0) → 서버 v0.0.28 배포 → 시험 페이지 push. 운영 `index.html`은 v0.7.3 그대로.
-- 예전 술 기록 소급은 사용자 답(2건) 뒤에 실행.
+- 예전 술 기록 소급(2026-12-02): 본인 105건 저장, 7/12 막걸리는 양이 없어 비워 둠, 11/18 소주 5병(둘이서)은 사용자 답대로 2.5병. 실행 전 백업 표 `alcohol_info_backup_v074`(105행)를 만들고 RLS를 켜 앱에서 읽을 수 없게 함. 가족 회원 기록은 손대지 않음.
+- 소급 되돌리기: `update logs l set alcohol_info = b.alcohol_info from alcohol_info_backup_v074 b where l.id = b.id;`
 
 ## 배포 범위
 
