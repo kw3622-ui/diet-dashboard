@@ -118,7 +118,7 @@ const noAuto = () => false;
     ['same choice again cancels', 'return undoRoutineCheck(routine, date);'],
     ['bad_value kept on save', 'bad_value: prev?.bad_value || 0,'],
     ['home pair panel', 'data-home-pair-panel'],
-    ['comeback group in routine tab', '↺ 두 번 연속 놓치지 않기'],
+    ['comeback group in routine tab', html.includes('↺ 두 번 연속 놓치지 않기') ? '↺ 두 번 연속 놓치지 않기' : 'data-routine-comeback-line'], // v0.7.7부터 제자리 강조와 맨 위 한 줄
     ['review card', 'data-routine-review-card'],
     ['home review link', 'data-home-review'],
     ['review saved per week', ".upsert(row, { onConflict: 'user_id,week_start' })"],

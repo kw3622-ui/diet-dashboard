@@ -14,7 +14,7 @@ const ses = grab('    function WorkoutSession(', '    function WorkoutTab(');
 {
   const card = grab('    function TodayRoutineCard(', '    function HomeRoutineStrip(');
   assert.ok(card.includes('i > 0 ?') && card.includes('ml-12 h-px'), 'not before the first, starts at the name');
-  assert.equal(card.split('divider(i').length - 1, 3, 'open, comeback, finished lists');
+  assert.ok([1, 3].includes(card.split('divider(i').length - 1), 'open, comeback, finished lists (v0.7.7: one list in day order)');
   pass('habit dividers');
 }
 {
