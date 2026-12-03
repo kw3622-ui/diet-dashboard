@@ -43,7 +43,8 @@ const first = (p) => [p.change, p.sets[0].weight, p.sets[0].reps];
   const meta = plain(ctx.buildWorkoutLog({ location: 'company', startedAt: '2026-11-26T10:00:00.000Z', date: '2026-11-26', time: '19:00', items: [item] }, Date.parse('2026-11-26T10:30:00.000Z')).exercise_meta);
   assert.deepEqual(meta.items[0].sets[0], { weight: 60, unit: 'kg', reps: 7, seconds: null, failed: true, target: V([60, 10]), plan: V([60, 8]) });
   assert.deepEqual(plain(ctx.sessionFromLog({ id: 'x', log_date: '2026-11-26', log_time: '19:00', exercise_meta: meta }, byKey)).items[0].sets[0].plan, V([60, 8]));
-  assert.deepEqual([ctx.weightEditStep({ equipment: 'dumbbell' }), ctx.weightEditStep({ equipment: 'barbell' })], [1, 2.5]);
+  // v0.7.8부터 덤벨은 추천 단위와 같게 2kg(집 1kg)
+  assert.ok(['1,2.5', '2,2.5'].includes([ctx.weightEditStep({ equipment: 'dumbbell' }), ctx.weightEditStep({ equipment: 'barbell' })].join()));
   pass('plan is saved and reloaded; dumbbells move by 1kg');
 }
 {

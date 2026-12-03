@@ -21,6 +21,8 @@
 
   <link rel="stylesheet" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
   <style>
+    /* ★ v0.7.8 운동 숫자를 입력하는 동안(키보드가 떠 있는 동안) 아래쪽에 떠 있는 버튼을 숨겨 잘못 누르지 않게 */
+    body.kb-open [data-kb-hide] { display: none !important; }
     body {
       font-family: "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background-color: #f3f4f6;
@@ -633,8 +635,14 @@
       if (base.weight != null && st.weight != null && Number(st.weight) > Number(base.weight)) return '지난번 무게를 올려서 이번에는 유지';
       return `지난번 ${st.seconds != null ? st.seconds + '초' : st.reps + '회'}까지 해서 ${st.weight != null ? '무게 ' : ''}유지`;
     };
-    // 무게 +− 한 번: 덤벨은 1kg, 나머지는 2.5kg
-    const weightEditStep = (item) => item?.equipment === 'dumbbell' ? 1 : WEIGHT_STEP;
+    // 무게 +− 한 번(★ v0.7.8): 추천 단위와 같게 기구별(머신·케이블 5, 바벨 2.5, 덤벨 2·집 1, 케틀벨 4).
+    // 종목별로 바꾼 값(custom: { 종목key: 단위 })이 있으면 그것을 쓴다.
+    const WEIGHT_STEP_CHOICES = [1, 2, 2.5, 5];
+    const weightEditStep = (item, location, custom) => {
+      const own = Number(custom?.[item?.key]);
+      return WEIGHT_STEP_CHOICES.includes(own) ? own : weightStepFor({ equipment: item?.equipment }, location);
+    };
+    const nextWeightStep = (step) => WEIGHT_STEP_CHOICES[(WEIGHT_STEP_CHOICES.indexOf(step) + 1) % WEIGHT_STEP_CHOICES.length];
     // 다음에 미리 채울 값: 무게는 실제로 한 값, 횟수·초는 모자랐으면 목표로 되돌린다(목표가 저절로 낮아지지 않게).
     const nextGoalSet = (st) => {
       // ★ v0.7.1 ✓ 전에 바꾼 값(plan)은 그대로 채우고, ✓ 뒤에 줄인 횟수·초는 plan으로 되돌린다. v0.7.0 기록은 target으로.
@@ -3898,6 +3906,46 @@
     // ★ v0.5.4 헬스 기록 도우미: 종목 고르기(pick) → 진행(run) → 끝내기(finish)
     function WorkoutSession({ session, setSession, library, index, byKey, places, onSavePlaces, allLogs, onShowInfo, onSaveLog, checkDuplicate, loadYesterday }) {
       const [now, setNow] = useState(Date.now());
+      // ★ v0.7.8 종목별 무게 단위(이 기기에 기억)
+      const [weightSteps, setWeightSteps] = useState(() => { try { return JSON.parse(localStorage.getItem('workoutWeightSteps') || '{}') || {}; } catch { return {}; } });
+      const stepOf = (item) => weightEditStep(item, session.location, weightSteps);
+      const cycleWeightStep = (item) => setWeightSteps(m => {
+        const next = { ...m, [item.key]: nextWeightStep(weightEditStep(item, session.location, m)) };
+        try { localStorage.setItem('workoutWeightSteps', JSON.stringify(next)); } catch {}
+        return next;
+      });
+      // ★ v0.7.8 숫자 칸: 누르면 전체 선택, 완료(Enter)로 닫기, 키보드가 움직이는 동안(0.4초) 운동 화면 버튼 잠금,
+      // 키보드가 올라오면 칸을 화면 가운데로, 입력하는 동안 아래 메뉴·+ 버튼·작은 쉬는 시간 막대 숨기기
+      useEffect(() => {
+        const isNum = (el) => !!el?.matches?.('input[data-workout-num]');
+        let guardUntil = 0;
+        const onFocusIn = (e) => {
+          if (!isNum(e.target)) return;
+          const el = e.target;
+          document.body.classList.add('kb-open');
+          setTimeout(() => { try { if (document.activeElement === el) el.select(); } catch {} }, 0);
+        };
+        const onFocusOut = (e) => { if (isNum(e.target)) setTimeout(() => { if (!isNum(document.activeElement)) document.body.classList.remove('kb-open'); }, 0); };
+        const onKeyDown = (e) => { if (e.key === 'Enter' && isNum(e.target)) { e.preventDefault(); e.target.blur(); } };
+        const onResize = () => {
+          guardUntil = performance.now() + 400;
+          const el = document.activeElement;
+          if (isNum(el)) setTimeout(() => { if (document.activeElement === el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); }, 60);
+        };
+        const onClick = (e) => {
+          if (performance.now() < guardUntil && e.target?.closest?.('[data-workout-run] button')) { e.preventDefault(); e.stopPropagation(); }
+        };
+        const vv = window.visualViewport;
+        document.addEventListener('focusin', onFocusIn); document.addEventListener('focusout', onFocusOut);
+        document.addEventListener('keydown', onKeyDown); document.addEventListener('click', onClick, true);
+        vv?.addEventListener('resize', onResize);
+        return () => {
+          document.removeEventListener('focusin', onFocusIn); document.removeEventListener('focusout', onFocusOut);
+          document.removeEventListener('keydown', onKeyDown); document.removeEventListener('click', onClick, true);
+          vv?.removeEventListener('resize', onResize);
+          document.body.classList.remove('kb-open');
+        };
+      }, []);
       const [yesterday, setYesterday] = useState(null); // ★ v0.5.5 { alcohol, lateNight }
       const [recoGroupsOpen, setRecoGroupsOpen] = useState(false);
       const [talkText, setTalkText] = useState(''); // ★ v0.5.6 한 줄 입력
@@ -4669,11 +4717,13 @@
       };
       // 같은 종목이 두 번 있어도 겹치지 않고, 순서가 바뀌어도 유지되는 이름
       const itemKey = (idx) => `${session.items[idx].key}:${session.items.slice(0, idx).filter(it => it.key === session.items[idx].key).length}`;
-      const stepper = (label, value, step, unit, onChange) => (
+      const stepper = (label, value, step, unit, onChange, onUnit) => (
         <div className="flex items-center gap-1.5">
-          <span className={`text-xs font-bold w-8 shrink-0 ${label === '무게' ? 'text-[#465f87]' : 'text-[#426a56]'}`}>{label}</span>
+          {onUnit
+            ? <button type="button" onClick={onUnit} data-weight-step-toggle aria-label={`무게 단위 바꾸기, 지금 ${step}kg`} className="w-8 shrink-0 -mx-0.5 py-0.5 rounded-md border border-dashed border-[#9fb0cb] text-xs font-bold text-[#465f87] leading-tight active:bg-[#e6ebf3]">{label}<span className="block text-[10px] font-normal text-gray-400">단위</span></button>
+            : <span className={`text-xs font-bold w-8 shrink-0 ${label === '무게' ? 'text-[#465f87]' : 'text-[#426a56]'}`}>{label}</span>}
           <button type="button" onClick={() => onChange(Math.max(0, roundWeight((Number(value) || 0) - step)))} aria-label={`${label} ${step} 줄이기`} data-step="minus" className={`w-12 h-11 shrink-0 rounded-xl bg-white border-2 shadow font-bold text-sm active:scale-95 ${label === '무게' ? 'border-[#6d84aa] text-[#465f87] active:bg-[#e6ebf3]' : 'border-[#6d927c] text-[#426a56] active:bg-[#e6efe9]'}`}>−{step}</button>
-          <input type="number" inputMode="decimal" value={value ?? ''} onChange={e => onChange(e.target.value === '' ? null : Math.max(0, Number(e.target.value)))}
+          <input type="number" inputMode="decimal" enterKeyHint="done" data-workout-num value={value ?? ''} onChange={e => onChange(e.target.value === '' ? null : Math.max(0, Number(e.target.value)))}
             aria-label={label} className="w-16 h-11 min-w-0 text-center text-base bg-white border border-gray-300 rounded-lg font-bold" />
           <button type="button" onClick={() => onChange(roundWeight((Number(value) || 0) + step))} aria-label={`${label} ${step} 늘리기`} data-step="plus" className={`w-12 h-11 shrink-0 rounded-xl bg-white border-2 shadow font-bold text-sm active:scale-95 ${label === '무게' ? 'border-[#6d84aa] text-[#465f87] active:bg-[#e6ebf3]' : 'border-[#6d927c] text-[#426a56] active:bg-[#e6efe9]'}`}>+{step}</button>
           <span className="text-xs text-gray-500">{unit}</span>
@@ -4750,7 +4800,7 @@
           <div key={field} className="flex items-center gap-1" data-cardio-field={field}>
             <span className="w-9 shrink-0 text-xs font-bold text-gray-700 leading-tight">{label}<span className="block text-[10px] font-normal text-gray-400">{unit}</span></span>
             {[...steps].reverse().map(x => <button key={'m' + x} type="button" aria-label={`${label} ${x} 줄이기`} onClick={() => change(-x)} className={smallBtn}>−{x}</button>)}
-            <input type="number" inputMode="decimal" value={value ?? ''} aria-label={label} onChange={e => setCardio(idx, { [field]: e.target.value === '' ? null : Math.min(max, Math.max(0, Number(e.target.value))) })}
+            <input type="number" inputMode="decimal" enterKeyHint="done" data-workout-num value={value ?? ''} aria-label={label} onChange={e => setCardio(idx, { [field]: e.target.value === '' ? null : Math.min(max, Math.max(0, Number(e.target.value))) })}
               className="flex-1 min-w-0 h-10 text-center text-base bg-white border border-gray-300 rounded-lg font-bold" />
             {steps.map(x => <button key={'p' + x} type="button" aria-label={`${label} ${x} 늘리기`} onClick={() => change(x)} className={smallBtn}>+{x}</button>)}
           </div>
@@ -4895,7 +4945,7 @@
         const hasWeight = item.input !== 'hold' && (item.input === 'weight' || item.key === 'weighted-pull-up');
         return (
           <div className={main ? 'space-y-2 mt-2' : 'flex items-center gap-2 mt-2'}>
-            {hasWeight && cell('무게', 'weight', weightEditStep(item), 'kg')}
+            {hasWeight && cell('무게', 'weight', stepOf(item), 'kg')}
             {hasWeight && !main && <span className="w-px self-stretch bg-gray-600 mx-1" aria-hidden="true"></span>}
             {item.input === 'hold' ? cell('시간', 'seconds', 5, '초') : cell('횟수', 'reps', 1, '회')}
           </div>
@@ -4992,7 +5042,7 @@
             </div>
             {restLeft > 0 && restSmall && (
               // 작게 보기: 화면을 내려도 보이도록 아래쪽에 띄운다(+ 버튼 위). 배경과 구분되게 진한 초록.
-              <div className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom)+136px)] z-40 max-w-lg mx-auto bg-green-800 text-white rounded-2xl shadow-2xl ring-2 ring-white px-3 py-2.5 space-y-2" data-rest-timer>
+              <div data-kb-hide className="fixed left-3 right-3 bottom-[calc(env(safe-area-inset-bottom)+136px)] z-40 max-w-lg mx-auto bg-green-800 text-white rounded-2xl shadow-2xl ring-2 ring-white px-3 py-2.5 space-y-2" data-rest-timer>
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-bold shrink-0">쉬는 시간</span>
                   <div className="flex-1 h-2.5 bg-green-950 rounded-full overflow-hidden">
@@ -5106,7 +5156,7 @@
                       {isEditing && (
                         <div className="mt-1.5 mb-2 ml-3 bg-[#f1f6f3] border-2 border-[#a9c2b4] rounded-xl p-3 space-y-2" data-set-editor>
                           <p className="text-xs font-bold text-[#3a5a4a]">{item.equipment === 'dumbbell' ? '한 손 무게 · ' : ''}{j + 1}세트 고치기</p>
-                          {item.input !== 'hold' && (item.input === 'weight' || item.key === 'weighted-pull-up') && stepper('무게', st.weight, weightEditStep(item), 'kg', v => updateSet(idx, j, { weight: v }))}
+                          {item.input !== 'hold' && (item.input === 'weight' || item.key === 'weighted-pull-up') && stepper('무게', st.weight, stepOf(item), 'kg', v => updateSet(idx, j, { weight: v }), () => cycleWeightStep(item))}
                           {item.input !== 'hold' && stepper('횟수', st.reps, 1, '회', v => updateSet(idx, j, { reps: v == null ? null : Math.round(v) }))}
                           {item.input === 'hold' && stepper('시간', st.seconds, 5, '초', v => updateSet(idx, j, { seconds: v == null ? null : Math.round(v) }))}
                           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -9658,7 +9708,7 @@
             </div>
           )}
 
-          <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-3 py-2 pb-safe shadow-[0_-10px_40px_rgba(0,0,0,0.05)] z-40" data-bottom-nav>
+          <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-3 py-2 pb-safe shadow-[0_-10px_40px_rgba(0,0,0,0.05)] z-40" data-bottom-nav data-kb-hide>
             <div className={`max-w-lg mx-auto grid ${showRoutines ? 'grid-cols-5' : 'grid-cols-4'} items-center`}>
               <button aria-label="홈 화면" onClick={() => { if(activeTab === 'home') setCurrentDate(formatDate(new Date())); else setActiveTab('home'); }} className={`flex flex-col items-center py-2 min-w-0 transition ${activeTab === 'home' ? 'text-blue-600' : 'text-gray-400 hover:text-gray-600'}`}>
                 <span className="text-xl mb-0.5">🏠</span>
@@ -9686,7 +9736,7 @@
           </div>
 
           <button
-            type="button" aria-label="새 기록 추가" onClick={() => setIsMenuOpen(!isMenuOpen)}
+            type="button" aria-label="새 기록 추가" data-kb-hide onClick={() => setIsMenuOpen(!isMenuOpen)}
             className={`fixed bottom-[calc(env(safe-area-inset-bottom)+72px)] left-1/2 -translate-x-1/2 w-14 h-14 bg-blue-600 text-white rounded-full shadow-xl border-4 border-white flex items-center justify-center text-3xl z-40 transition-transform ${isMenuOpen ? 'rotate-45 bg-gray-700' : 'hover:scale-105 active:scale-95'}`}
           >+</button>
 
