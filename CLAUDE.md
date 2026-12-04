@@ -14,6 +14,7 @@
 - **운영 화면** `index.html`, **시험판** `index_vX.Y.Z.html`
   - 새 기능은 이전 시험판을 복사해 새 버전 파일에서 만든다. 시험이 끝나면 운영 `index.html`을 교체한다.
   - 운영을 교체할 때는 교체 전 운영 파일을 `index_rollback_pre_vX.Y.Z.html`로 남긴다.
+  - 새 화면 파일의 `APP_VERSION`을 그 버전으로 두고, 운영을 교체할 때 `version.json`도 같은 버전으로 함께 올린다(열어 둔 앱에 "새 버전이 있어요" 안내, v0.8.3부터). 확인: `node tests/new-version-v0.8.3.cjs index.html`
 - 브랜치는 쓰지 않는다. `main`에서 바로 작업한다.
 - 백엔드는 Supabase(project `nppkwxwzbyhfwsmdudge`)다.
   - 표: `logs`, `profiles`, `routines`, `routine_checks`, `intake_items`, `intake_checks`, `daily_reports` 등이고, 모두 RLS로 본인 행만 다룬다.
