@@ -369,6 +369,14 @@
     const FOOD_EATEN = [['all', '다 먹음'], ['half', '반'], ['little', '조금'], ['none', '안 먹음']];
     const foodEatenLabel = (k) => (FOOD_EATEN.find(x => x[0] === k) || [])[1] || '';
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
+    // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
+    const APP_VERSION = '0.8.3';
+    const isNewerVersion = (remote, local) => {
+      const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
+      if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
+      for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); }
+      return false;
+    };
     // ★ v0.8.2 새 식사 사진은 평가 전에 음식 이름·먹은 양을 확인한다(수정·운동·생체·건강식품·사진 없는 것은 제외).
     const canConfirmFoods = (entry) => !!entry && !entry.isEdit && entry.payload?.type === 'image'
       && (entry.payload.base64Images || []).length > 0 && !entry.payload.confirmedLabels
@@ -6150,6 +6158,25 @@
       const [foodPhoto, setFoodPhoto] = useState(null); // ★ v0.8.1 { id, index, name } 음식 사진 이름표 창
       const [foodConfirm, setFoodConfirm] = useState(null); // ★ v0.8.2 { entry, items, loading } 새 사진 평가 전 확인
       const detectAbortRef = useRef(null);
+      // ★ v0.8.3 열어 둔 앱이 예전 화면으로 남지 않게: 켤 때·다시 볼 때(5분에 한 번까지) version.json을 보고 새 버전이면 한 줄 안내
+      const [newVersion, setNewVersion] = useState(null);
+      useEffect(() => {
+        let last = 0;
+        const check = async () => {
+          if (document.visibilityState === 'hidden' || Date.now() - last < 5 * 60 * 1000) return;
+          last = Date.now();
+          try {
+            const res = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+            if (!res.ok) return;
+            const v = (await res.json())?.version;
+            if (isNewerVersion(v, APP_VERSION)) setNewVersion(String(v));
+          } catch (err) { /* 오프라인 등: 다음에 다시 */ }
+        };
+        check();
+        document.addEventListener('visibilitychange', check);
+        const timer = setInterval(check, 30 * 60 * 1000);
+        return () => { document.removeEventListener('visibilitychange', check); clearInterval(timer); };
+      }, []);
       const [lightboxImage, setLightboxImage] = useState(null); // ★ 타임라인 사진을 탭해서 원본 크기로 볼 때 사용
       const [exerciseLib, setExerciseLib] = useState(null); // ★ v0.5.1 종목 사전 { library, index }
       const [exerciseInfo, setExerciseInfo] = useState(null); // ★ v0.5.1 설명 창에 띄운 종목
@@ -8753,6 +8780,12 @@
           )}
 
           <div className="bg-white px-5 py-5 shadow-sm sticky top-0 z-20">
+            {newVersion && (
+              <button type="button" data-new-version onClick={() => window.location.replace(window.location.pathname + '?v=' + encodeURIComponent(newVersion) + window.location.hash)}
+                className="w-full mb-3 flex items-center justify-between gap-2 rounded-2xl bg-blue-600 text-white px-4 py-2.5 text-sm font-bold shadow-sm">
+                <span>🔄 새 버전이 있어요</span><span className="text-xs font-semibold opacity-90">눌러서 새로고침 ›</span>
+              </button>
+            )}
             {workoutSession && activeTab !== 'workout' && <WorkoutBanner session={workoutSession} onOpen={() => { setActiveTab('workout'); window.scrollTo(0, 0); }} />}
             <div className="flex justify-between items-center gap-3 mb-5">
               <h1 className="flex items-center gap-2.5 min-w-0 text-[22px] font-extrabold tracking-tight text-gray-900 whitespace-nowrap" data-page-title>
