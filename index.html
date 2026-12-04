@@ -91,6 +91,7 @@
       rawInput: JSON.stringify(row.raw_input || {}),
       isAlcohol: !!row.is_alcohol,
       alcoholInfo: row.alcohol_info || row.alcoholInfo || null, // ★ v0.7.4 술의 양
+      foodLabels: row.food_labels || row.foodLabels || null, // ★ v0.8.1 사진 속 음식 이름표
       followupQuestion: row.followup_question || null,
       followupAnswer: row.followup_answer || null,
       exerciseMeta: row.exercise_meta || row.exerciseMeta || null,
@@ -333,6 +334,59 @@
       const bottles = Math.round(known.reduce((n, l) => n + (Number(l.alcoholInfo.sojuBottles) || 0), 0) * 10) / 10;
       return ` · 소주 환산 약 ${bottles}병`;
     };
+    // ★ v0.7.9 술의 양 확인·고치기: 화면에서 누르기로 고친 줄을 같은 표(source 'manual')로. 한 번 누를 때 병·팩 등은 0.5, 잔·캔·샷은 1.
+    const alcoholStepFor = (unit) => ['잔', '캔', '샷'].includes(unit) ? 1 : unit === 'ml' ? 50 : 0.5;
+    const alcoholRowsFromInfo = (info) => (info?.items || []).map(x => {
+      const k = ALCOHOL_KINDS.find(a => a.kind === x.kind) || ALCOHOL_KINDS[1];
+      const unit = x.unit === 'ml' || k.units[x.unit] ? x.unit : k.def;
+      return { kind: k.kind, unit, amount: x.ml != null && x.amount != null ? Number(x.amount) : null, abv: Number.isFinite(Number(x.abv)) ? Number(x.abv) : k.abv };
+    });
+    const alcoholFromManual = (rows) => {
+      const items = (rows || []).map(r => {
+        const k = ALCOHOL_KINDS.find(a => a.kind === r.kind); const amount = Number(r.amount);
+        if (!k || !(amount > 0)) return null;
+        const unit = r.unit === 'ml' || k.units[r.unit] ? r.unit : k.def;
+        return { kind: k.kind, amount: Math.round(amount * 100) / 100, unit, ml: Math.round(unit === 'ml' ? amount : amount * k.units[unit]), abv: Number.isFinite(Number(r.abv)) ? Number(r.abv) : k.abv };
+      }).filter(Boolean);
+      return items.length ? alcoholSummary(items, 'manual') : null;
+    };
+    // 기록 카드의 술 한 줄. need면 확인해 달라고 눈에 띄게.
+    const alcoholChip = (log) => {
+      const info = log?.alcoholInfo;
+      if (!(info?.items || []).some(x => x.ml != null)) return { text: '술 양 넣기', need: true, why: '' };
+      const unsure = info.source === 'manual' ? null : info.items.find(x => x.unsure || x.ml == null);
+      const why = !unsure ? '' : unsure.unsure === '나눠 마심' ? '나눠 마셨나요?' : unsure.ml == null ? '양 모르는 술이 있어요' : '단위를 확인해 주세요';
+      return { text: `${formatAlcohol(info)} · 소주 환산 ${info.sojuBottles}병`, need: !!unsure, why };
+    };
+    // 하루 음주량(소주 환산 병). 그날 술이 없으면 undefined, 양을 아는 기록이 없으면 null.
+    const dayAlcoholBottles = (logs, date) => {
+      const day = (logs || []).filter(l => l.date === date && l.isAlcohol);
+      if (!day.length) return undefined;
+      const known = day.filter(l => l.alcoholInfo?.items?.some(x => x.ml != null));
+      return known.length ? Math.round(known.reduce((n, l) => n + (Number(l.alcoholInfo.sojuBottles) || 0), 0) * 10) / 10 : null;
+    };
+    // ★ v0.8.1 사진 속 음식 이름표: 먹은 양, 이름을 고치면 음식 목록도 맞춘다(번호는 그대로 둠: 건강 태그가 번호를 씀). v0.8.2: 카드 음식 목록은 예전 모양으로.
+    const FOOD_EATEN = [['all', '다 먹음'], ['half', '반'], ['little', '조금'], ['none', '안 먹음']];
+    const foodEatenLabel = (k) => (FOOD_EATEN.find(x => x[0] === k) || [])[1] || '';
+    const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
+    // ★ v0.8.2 새 식사 사진은 평가 전에 음식 이름·먹은 양을 확인한다(수정·운동·생체·건강식품·사진 없는 것은 제외).
+    const canConfirmFoods = (entry) => !!entry && !entry.isEdit && entry.payload?.type === 'image'
+      && (entry.payload.base64Images || []).length > 0 && !entry.payload.confirmedLabels
+      && !['운동', '생체기록', '건강식품'].includes(entry.finalCategory || entry.payload.category);
+    // after: 화면에서 고친 이름표들(_orig: 처음 이름). 이름을 바꾸면 그 줄을 새 이름으로(재료는 맞지 않을 수 있어 뺀다), 새로 넣은 음식은 끝에 더한다.
+    const syncIngredientsWithLabels = (ingredients, after) => {
+      const list = (Array.isArray(ingredients) ? ingredients : []).map(String);
+      (after || []).forEach(x => {
+        const name = String(x?.name || '').trim();
+        if (!name) return;
+        if (x._orig && x._orig !== name) {
+          const i = list.findIndex(l => foodNamePart(l) === x._orig);
+          if (i >= 0) list[i] = name; else if (!list.some(l => foodNamePart(l) === name)) list.push(name);
+        } else if (!x._orig && !list.some(l => foodNamePart(l) === name)) list.push(name);
+      });
+      return list.slice(0, 40);
+    };
+    const labelCenter = (box) => ({ top: Math.min(96, Math.max(4, (box[0] + box[2]) / 20)), left: Math.min(90, Math.max(10, (box[1] + box[3]) / 20)) });
     const formatAlcohol = (info) => (info?.items || []).map(x => x.ml == null ? `${x.kind}(양 모름)` : `${x.kind} ${x.unit === 'ml' ? `${x.ml}ml` : `${x.amount}${x.unit}${Math.round((ALCOHOL_KINDS.find(a => a.kind === x.kind)?.units[x.unit] || 0) * x.amount) !== x.ml ? `(${x.ml}ml)` : ''}`}${x.abv === 0 ? '(무알콜)' : ''}`).join(', ');
 
     // ★ v0.7.6 건강검진: 국민건강보험공단 일반건강검진 결과표 순서. 판정은 공단 기준을 참고한 대략값이고, 결과표의 판정이 우선이다.
@@ -2998,14 +3052,37 @@
 
     // 루틴 한 줄: 체크 버튼 + 이름 + 진행 + ⋯ 메뉴(건너뜀·직접 입력·메모·취소)
     // ★ v0.6.0 짝 습관이면 이름 아래에 "했어요 / 조금이라도 / 버릴 습관" 버튼(onChoose).
-    function RoutineRow({ routine, check, state, faded, leaving, onTap, onChoose, onSkipToggle, onSetValue, onSetBadValue, onSaveNote, onClear, comeback, balance, onEdit, missed, onMissed }) {
+    function RoutineRow({ routine, check, state, faded, leaving, onTap, onChoose, onSkipToggle, onSetValue, onSetBadValue, onSaveNote, onClear, comeback, balance, onEdit, missed, onMissed, compact }) {
       const [menuOpen, setMenuOpen] = useState(false);
+      const [expanded, setExpanded] = useState(false); // ★ v0.8.0 한 줄로 접힌 것을 잠깐 펼침
       const [noteDraft, setNoteDraft] = useState(check?.note || '');
       const [valueDraft, setValueDraft] = useState(String(check?.value || 0));
       const [badDraft, setBadDraft] = useState(String(check?.bad_value || 0));
       useEffect(() => { setNoteDraft(check?.note || ''); setValueDraft(String(check?.value || 0)); setBadDraft(String(check?.bad_value || 0)); }, [check?.note, check?.value, check?.bad_value]);
       const pair = isPairRoutine(routine);
       const value = check?.value || 0;
+      // ★ v0.8.0 끝난 습관(완료·쉼·안 함)은 제자리에서 한 줄로 작게. 줄을 누르면 펼치고, 체크칸은 그대로 눌러 되돌린다.
+      const settled = ['done', 'skipped', 'slipped'].includes(state);
+      useEffect(() => { if (!settled) setExpanded(false); }, [settled]);
+      if (compact && settled && !expanded && !menuOpen) {
+        const detail = pair
+          ? (state === 'done' ? (check?.status === 'mini' ? '조금이라도' : '지킴') : state === 'slipped' ? `${routine.bad_habit || '버릴 습관'} 쪽` : '쉼')
+          : (state === 'skipped' ? '쉼' : state === 'slipped' ? '안 함' : routine.kind === 'count' ? `${value}/${routine.target}${routine.unit || ''}` : '');
+        return (
+          <div className="rt-row" data-routine-row data-routine-compact><div className="rt-row-inner">
+            <div className="flex items-center gap-2">
+              <span className="shrink-0 w-10 h-8 flex items-center justify-center"><span className="scale-75 flex">
+                {pair ? <PairStatusDot state={state} /> : <RoutineCheckButton routine={routine} state={state} value={value} onTap={onTap} />}
+              </span></span>
+              <button type="button" onClick={() => setExpanded(true)} aria-label={`${routine.name} 펼치기`} data-routine-compact-body
+                className="min-w-0 flex-1 flex items-baseline gap-1.5 text-left py-1.5">
+                <span className="text-xs font-bold text-gray-400 truncate">{routine.emoji} {routine.name}</span>
+                {detail && <span className="shrink-0 text-[11px] text-gray-400">· {detail}</span>}
+              </button>
+            </div>
+          </div></div>
+        );
+      }
       return (
         <div className={`rt-row ${leaving === 'fade' ? 'rt-row-fade' : ''}`} data-routine-row data-leaving={leaving || undefined}><div className="rt-row-inner">
         <div className={`rounded-2xl ${faded && state !== 'done' ? 'opacity-60' : ''} ${comeback ? 'ring-2 ring-amber-300 bg-amber-50/40 px-1' : ''}`} data-routine-comeback-ring={comeback ? '' : undefined}>
@@ -3058,6 +3135,9 @@
               {/* 메모·체크 지우기·횟수 직접 입력은 ⋯ 안에(자주 쓰지 않음) */}
               <button type="button" onClick={() => setMenuOpen(!menuOpen)} aria-label={`${routine.name} 더보기`} className="w-8 h-8 rounded-lg bg-white border border-gray-200 text-gray-500 font-bold active:scale-95">⋯</button>
             </div>
+          )}
+          {compact && settled && expanded && !menuOpen && (
+            <button type="button" onClick={() => setExpanded(false)} className="ml-12 mb-1.5 text-[11px] font-bold text-gray-400" data-routine-collapse>접기 ▴</button>
           )}
           {menuOpen && (
             <div className={`${pair ? '' : 'ml-12 '}mb-2 bg-gray-50 rounded-xl p-2.5 space-y-2`} data-routine-menu>
@@ -3215,7 +3295,7 @@
                       <span className="shrink-0">{group.label}{group.now ? ' · 지금' : ''}</span>
                       <span className={`flex-1 h-px ${group.now ? 'bg-emerald-200' : 'bg-gray-200'}`}></span>
                     </p>
-                    {items.map((r, i) => focusWrap(r, <RoutineRow {...rowProps(r)} faded={false} missed={isMissed(r, group)} />, divider(i)))}
+                    {items.map((r, i) => focusWrap(r, <RoutineRow {...rowProps(r)} compact faded={false} missed={isMissed(r, group)} />, divider(i)))}
                   </div>
                 );
               })}
@@ -3773,6 +3853,223 @@
     const groupLabelOf = (g) => SHORTCUT_GROUPS.find(x => x.key === g)?.label || g;
 
     // ★ v0.5.4 운동 중 띠: 다른 탭에 있을 때 위에 보여주고 누르면 운동 탭으로 돌아간다.
+    // ★ v0.7.9 술의 양 확인·고치기(누르기만, 키보드 없음, AI 안 부름)
+    function AlcoholEditor({ log, onClose, onSave }) {
+      const [rows, setRows] = useState(() => { const r = alcoholRowsFromInfo(log.alcoholInfo); return r.length ? r : [{ kind: '소주', unit: '병', amount: 1, abv: 16.5 }]; });
+      const [saving, setSaving] = useState(false);
+      const [error, setError] = useState('');
+      const [askNotAlcohol, setAskNotAlcohol] = useState(false);
+      const setRow = (i, patch) => setRows(list => list.map((r, j) => j === i ? { ...r, ...patch } : r));
+      const info = alcoholFromManual(rows);
+      const save = async (next, isAlcohol) => {
+        setSaving(true); setError('');
+        try { await onSave(log, next, isAlcohol); onClose(); } catch (e) { setError('저장하지 못했어요. ' + (e?.message || '')); setSaving(false); }
+      };
+      const share = (n) => setRows(list => list.map(r => r.amount == null ? r : { ...r, amount: Math.round(r.amount / n * 100) / 100 }));
+      return ReactDOM.createPortal(
+        <div className="fixed inset-0 z-[90] bg-black/40 flex items-end justify-center" onClick={onClose} role="dialog" aria-label="술의 양" data-alcohol-editor>
+          <div className="w-full max-w-lg bg-white rounded-t-3xl p-5 pb-[calc(env(safe-area-inset-bottom)+20px)] space-y-3 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-gray-800">🍶 술의 양</h3>
+              <button type="button" onClick={onClose} className="text-gray-400 text-sm px-2 py-1">닫기</button>
+            </div>
+            <p className="text-xs text-gray-500 leading-relaxed">{log.foodName} · {String(log.date || '').slice(5).replace('-', '/')} {log.time}<br />내가 마신 양만 적어 주세요. 고쳐도 AI는 다시 부르지 않아요.</p>
+            {rows.map((r, i) => {
+              const k = ALCOHOL_KINDS.find(a => a.kind === r.kind) || ALCOHOL_KINDS[1];
+              const step = alcoholStepFor(r.unit);
+              const units = [...Object.keys(k.units), ...(r.unit === 'ml' ? ['ml'] : [])];
+              return (
+                <div key={i} className="rounded-2xl border border-orange-100 bg-orange-50/60 p-3 space-y-2" data-alcohol-row>
+                  <div className="flex items-center gap-2">
+                    <select value={r.kind} aria-label="술 종류" onChange={e => { const nk = ALCOHOL_KINDS.find(a => a.kind === e.target.value); setRow(i, { kind: nk.kind, unit: nk.def, abv: nk.abv }); }}
+                      className="flex-1 min-w-0 h-10 rounded-xl border border-gray-200 bg-white px-2 text-base font-bold text-gray-800">
+                      {ALCOHOL_KINDS.map(a => <option key={a.kind} value={a.kind}>{a.kind}</option>)}
+                    </select>
+                    {rows.length > 1 && <button type="button" onClick={() => setRows(list => list.filter((_, j) => j !== i))} className="h-10 px-3 rounded-xl bg-white border border-gray-200 text-xs font-bold text-gray-500">빼기</button>}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {units.map(u => <button key={u} type="button" onClick={() => setRow(i, { unit: u, amount: r.amount ?? 1 })} className={`px-3 h-9 rounded-lg text-sm font-bold border ${r.unit === u ? 'bg-orange-500 text-white border-orange-500' : 'bg-white text-gray-600 border-gray-200'}`}>{u}</button>)}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button type="button" aria-label={`${r.kind} ${step} 줄이기`} onClick={() => setRow(i, { amount: Math.max(0, Math.round(((r.amount || 0) - step) * 100) / 100) })} className="w-16 h-12 shrink-0 rounded-xl bg-white border-2 border-orange-300 text-orange-700 font-bold active:scale-95">−{step}</button>
+                    <span className="flex-1 min-w-0 text-center text-2xl font-extrabold text-gray-800 whitespace-nowrap">{r.amount ?? '?'}<span className="text-sm font-bold text-gray-500 ml-1">{r.unit}</span></span>
+                    <button type="button" aria-label={`${r.kind} ${step} 늘리기`} onClick={() => setRow(i, { amount: Math.round(((r.amount || 0) + step) * 100) / 100 })} className="w-16 h-12 shrink-0 rounded-xl bg-white border-2 border-orange-300 text-orange-700 font-bold active:scale-95">+{step}</button>
+                  </div>
+                  {r.abv !== k.abv && <p className="text-[11px] text-gray-500">{r.abv === 0 ? '무알콜로 적어 두셨어요' : `도수 ${r.abv}%로 적어 두셨어요`}</p>}
+                </div>
+              );
+            })}
+            <button type="button" onClick={() => setRows(list => [...list, { kind: '맥주', unit: '캔', amount: 1, abv: 4.5 }])} className="w-full h-10 rounded-xl border border-dashed border-orange-300 text-sm font-bold text-orange-700">+ 술 더 넣기</button>
+            <div className="flex items-center gap-1.5 text-xs text-gray-500" data-alcohol-share>
+              <span className="mr-1">나눠 마셨으면 내 몫으로</span>
+              {[2, 3, 4].map(n => <button key={n} type="button" onClick={() => share(n)} className="px-3 h-8 rounded-lg bg-gray-100 font-bold text-gray-600 active:bg-gray-200">÷{n}</button>)}
+            </div>
+            <div className="rounded-xl bg-gray-50 px-3 py-2 text-sm font-bold text-gray-700" data-alcohol-total>{info ? `${formatAlcohol(info)} · 소주 환산 ${info.sojuBottles}병` : '양을 넣어 주세요'}</div>
+            {error && <p className="text-xs text-red-600">{error}</p>}
+            <div className="flex gap-2">
+              <button type="button" disabled={saving} data-alcohol-not onClick={() => askNotAlcohol ? save(null, false) : setAskNotAlcohol(true)}
+                className={`px-3 h-12 rounded-xl text-xs font-bold ${askNotAlcohol ? 'bg-red-50 text-red-600 border border-red-200' : 'bg-gray-100 text-gray-500'}`}>{askNotAlcohol ? '한 번 더 누르면 술 없는 기록' : '술 아니에요'}</button>
+              <button type="button" disabled={saving || !info} onClick={() => save(info, true)} data-alcohol-save className="flex-1 h-12 rounded-xl bg-orange-500 text-white font-bold disabled:opacity-40">{saving ? '저장 중' : '이대로 저장'}</button>
+            </div>
+          </div>
+        </div>, document.body);
+    }
+
+    // ★ v0.8.1 음식 사진 보기: 이름표(켜기·끄기), 누르면 이름·먹은 양 고치기·빼기, 빈 곳을 누르면 이름표 넣기.
+    // ★ v0.8.2 mode 'confirm': 새 사진을 평가받기 전에 확인(이대로 평가받기). 고치는 창은 아래 팝업이고 키보드가 뜨면 키보드 위로 붙는다.
+    //   사진 크기는 처음 크기로 고정, 키보드는 이름 칸을 눌렀을 때만, 키보드가 움직이는 0.4초 동안은 누르기 막음, 고르는 음식이 팝업에 가리지 않게 사진을 옮긴다.
+    function FoodPhotoViewer({ images, initialItems, startIndex, selectName, mode, loading, onClose, onSave, onReanalyze, onConfirm, onSkip }) {
+      const confirmMode = mode === 'confirm';
+      const [init] = useState(() => {
+        const list = (initialItems || []).map(x => ({ ...x, _orig: x.name }));
+        let sel = null, photo = Math.min(startIndex || 0, Math.max(0, (images || []).length - 1));
+        if (selectName) {
+          sel = list.findIndex(x => x.name === selectName);
+          if (sel < 0) { list.push({ name: selectName, _orig: selectName, photo, box: null, eaten: null }); sel = list.length - 1; }
+          else photo = list[sel].photo || 0;
+        }
+        return { list, sel, photo };
+      });
+      const [photo, setPhoto] = useState(init.photo);
+      const [items, setItems] = useState(init.list);
+      const [sel, setSel] = useState(init.sel);
+      const [show, setShow] = useState(true);
+      const [dirty, setDirty] = useState(false);
+      const [saving, setSaving] = useState(false);
+      const [error, setError] = useState('');
+      const [askClose, setAskClose] = useState(false);
+      const [kb, setKb] = useState(0);
+      const [vvTick, setVvTick] = useState(0); // 화면 높이가 바뀔 때마다(안드로이드는 키보드에 화면이 줄어듦) 다시 맞춤
+      const [shift, setShift] = useState(0);
+      const [viewH] = useState(() => window.innerHeight);
+      const [photoMaxH] = useState(() => Math.max(220, window.innerHeight - 250));
+      const imgRef = useRef(null);
+      const sheetRef = useRef(null);
+      const shiftRef = useRef(0);
+      const guardRef = useRef(0);
+      const cur = sel != null ? items[sel] : null;
+      useEffect(() => {
+        const vv = window.visualViewport;
+        if (!vv) return undefined;
+        const onVV = () => { guardRef.current = performance.now() + 400; setKb(Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop))); setVvTick(n => n + 1); };
+        vv.addEventListener('resize', onVV); vv.addEventListener('scroll', onVV);
+        return () => { vv.removeEventListener('resize', onVV); vv.removeEventListener('scroll', onVV); };
+      }, []);
+      useEffect(() => {
+        let next = 0;
+        if (cur && cur.box && cur.photo === photo && imgRef.current && sheetRef.current) {
+          const r = imgRef.current.getBoundingClientRect();
+          const labelY = r.top - shiftRef.current + r.height * labelCenter(cur.box).top / 100;
+          const sheetTop = sheetRef.current.getBoundingClientRect().top;
+          if (labelY > sheetTop - 28) next = Math.max(sheetTop - 28 - labelY, 72 - labelY);
+          next = Math.min(0, next);
+        }
+        shiftRef.current = next; setShift(next);
+      }, [sel, kb, vvTick, photo, cur?.box, items.length]);
+      const setCur = (patch) => { setItems(list => list.map((x, i) => i === sel ? { ...x, ...patch } : x)); setDirty(true); };
+      const doneEditing = () => { setItems(list => list.filter(x => String(x.name || '').trim())); setSel(null); };
+      const cleaned = () => items.filter(x => String(x.name || '').trim()).map(x => ({ ...x, name: String(x.name).trim().slice(0, 30) }));
+      const addAt = (e) => {
+        if (loading) return;
+        if (sel != null) { doneEditing(); return; }
+        const r = imgRef.current?.getBoundingClientRect();
+        if (!r || !r.width) return;
+        const y = Math.round((e.clientY - r.top) / r.height * 1000), x = Math.round((e.clientX - r.left) / r.width * 1000);
+        setItems(list => [...list, { name: '', photo, box: [Math.max(0, y - 60), Math.max(0, x - 80), Math.min(1000, y + 60), Math.min(1000, x + 80)], eaten: null }]);
+        setSel(items.length); setShow(true); setDirty(true);
+      };
+      const save = async (thenReanalyze) => {
+        setSaving(true); setError('');
+        const kept = cleaned();
+        try {
+          const updated = await onSave(kept.map(({ _orig, ...x }) => x), kept);
+          onClose();
+          if (thenReanalyze) onReanalyze(updated);
+        } catch (e) { setError('저장하지 못했어요. ' + (e?.message || '')); setSaving(false); }
+      };
+      const confirm = () => { setSaving(true); onConfirm(cleaned().map(({ _orig, ...x }) => x)); };
+      const close = () => { if ((dirty || (confirmMode && !loading)) && !askClose) { setAskClose(true); return; } onClose(); };
+      const guardClick = (e) => {
+        if (performance.now() < guardRef.current && e.target.closest && e.target.closest('button, [data-food-photo-area]')) { e.preventDefault(); e.stopPropagation(); }
+      };
+      const here = items.map((x, i) => ({ x, i })).filter(({ x }) => x.photo === photo && x.box);
+      const found = items.filter(x => x.box).length;
+      return ReactDOM.createPortal(
+        <div className="fixed inset-x-0 top-0 z-[120] bg-black flex flex-col" style={{ height: viewH }} role="dialog" aria-label="음식 사진" data-food-photo data-food-photo-mode={confirmMode ? 'confirm' : 'edit'} onClickCapture={guardClick}>
+          <div className="flex items-center justify-between gap-2 px-3 pt-[calc(env(safe-area-inset-top)+10px)] pb-2 relative z-10 bg-black">
+            <button type="button" onClick={() => setShow(!show)} data-food-label-toggle className="text-xs font-bold text-white bg-white/15 px-3 py-2 rounded-xl">{show ? '🏷 이름표 끄기' : '🏷 이름표 켜기'}</button>
+            {images.length > 1 && (
+              <div className="flex items-center gap-1 text-white text-xs font-bold">
+                <button type="button" disabled={photo === 0} onClick={() => { setSel(null); setPhoto(photo - 1); }} className="w-9 h-9 rounded-full bg-white/15 disabled:opacity-30">◀</button>
+                <span>{photo + 1}/{images.length}</span>
+                <button type="button" disabled={photo >= images.length - 1} onClick={() => { setSel(null); setPhoto(photo + 1); }} className="w-9 h-9 rounded-full bg-white/15 disabled:opacity-30">▶</button>
+              </div>
+            )}
+            <button type="button" onClick={close} data-food-photo-close className={`text-xs font-bold px-3 py-2 rounded-xl ${askClose ? 'bg-red-500 text-white' : 'text-white bg-white/15'}`}>{askClose ? (confirmMode ? '평가 미루고 닫기' : '저장 안 하고 닫기') : '닫기 ✕'}</button>
+          </div>
+          <div className="flex-1 min-h-0 flex items-center justify-center p-2">
+            <div className="relative inline-block transition-transform duration-200" style={{ transform: `translateY(${shift}px)` }} onClick={addAt} data-food-photo-area>
+              <img ref={imgRef} src={images[photo]} alt="" style={{ maxHeight: photoMaxH }} className="block max-w-full rounded-xl select-none" draggable={false} />
+              {loading && <div className="absolute inset-0 rounded-xl bg-black/45 flex items-center justify-center text-white text-sm font-bold" data-food-finding>🔍 음식을 찾는 중…</div>}
+              {show && cur && cur.photo === photo && cur.box && (
+                <div className="absolute border-2 border-amber-300 rounded-lg pointer-events-none" style={{ top: `${cur.box[0] / 10}%`, left: `${cur.box[1] / 10}%`, height: `${(cur.box[2] - cur.box[0]) / 10}%`, width: `${(cur.box[3] - cur.box[1]) / 10}%` }}></div>
+              )}
+              {show && here.map(({ x, i }) => (x.name || sel === i) && (
+                <button key={i} type="button" onClick={(e) => { e.stopPropagation(); setSel(i); }} data-food-label
+                  style={{ top: `${labelCenter(x.box).top}%`, left: `${labelCenter(x.box).left}%` }}
+                  className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap text-xs font-bold px-2.5 py-1 rounded-full shadow-lg border ${sel === i ? 'bg-amber-300 text-gray-900 border-amber-200' : 'bg-gray-900/80 text-white border-white/40'}`}>
+                  {x.name || '새 이름표'}{x.eaten ? ` · ${foodEatenLabel(x.eaten)}` : ''}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="px-4 pb-[calc(env(safe-area-inset-bottom)+16px)] pt-2 space-y-2 relative z-10 bg-black">
+            {error && <p className="text-xs text-red-300">{error}</p>}
+            {confirmMode ? (loading ? (
+              <div className="space-y-2">
+                <p className="text-center text-xs text-gray-300">사진 속 음식을 찾고 있어요. 찾으면 이름과 먹은 양을 확인한 뒤 평가받아요.</p>
+                <button type="button" onClick={onSkip} data-food-skip className="w-full h-11 rounded-xl bg-white/15 text-white text-sm font-bold">기다리지 않고 바로 평가받기</button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <p className="text-center text-xs text-gray-300 leading-relaxed" data-food-photo-hint>
+                  {found ? `음식 ${found}개를 찾았어요. 이름표를 눌러 이름·먹은 양을 고쳐요` : '찾은 음식이 없어요'}<br />빈 곳을 누르면 이름표를 넣어요
+                </p>
+                <button type="button" disabled={saving} onClick={confirm} data-food-confirm className="w-full h-12 rounded-xl bg-blue-500 text-white font-bold disabled:opacity-50">이대로 평가받기</button>
+              </div>
+            )) : dirty ? (
+              <div className="flex gap-2">
+                <button type="button" disabled={saving} onClick={() => save(false)} data-food-label-save className="flex-1 h-12 rounded-xl bg-white text-gray-900 font-bold disabled:opacity-50">{saving ? '저장 중' : '저장'}</button>
+                <button type="button" disabled={saving} onClick={() => save(true)} data-food-label-reanalyze className="flex-1 h-12 rounded-xl bg-blue-500 text-white font-bold text-sm leading-tight disabled:opacity-50">저장하고 다시 분석<span className="block text-[10px] font-normal opacity-80">AI 한 번</span></button>
+              </div>
+            ) : (
+              <p className="text-center text-xs text-gray-300 leading-relaxed" data-food-photo-hint>
+                {here.length ? '이름표를 누르면 이름·먹은 양을 고칠 수 있어요' : '이름표가 없는 사진이에요'}<br />빈 곳을 누르면 이름표를 넣어요
+              </p>
+            )}
+          </div>
+          {cur && (
+            <div ref={sheetRef} className="fixed inset-x-0 z-[121] bg-white rounded-t-3xl shadow-[0_-8px_30px_rgba(0,0,0,0.35)] p-4 space-y-3" style={{ bottom: kb, paddingBottom: kb ? 12 : 'calc(env(safe-area-inset-bottom) + 16px)' }} data-food-label-editor>
+              <input value={cur.name} maxLength={30} enterKeyHint="done" placeholder="음식 이름" aria-label="음식 이름" data-food-label-name
+                onChange={e => setCur({ name: e.target.value })} onKeyDown={e => { if (e.key === 'Enter') { e.currentTarget.blur(); doneEditing(); } }}
+                className="w-full h-11 rounded-xl border border-gray-200 px-3 text-base font-bold text-gray-800" />
+              {!cur.box && <p className="text-[11px] text-gray-400 -mt-1.5">사진 위 자리가 없는 음식이에요(이름만 고쳐요)</p>}
+              <div>
+                <p className="text-xs text-gray-500 mb-1.5">먹은 양 <span className="text-gray-400">(안 골라도 돼요)</span></p>
+                <div className="grid grid-cols-4 gap-1.5" data-food-eaten>
+                  {FOOD_EATEN.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ eaten: cur.eaten === k ? null : k })} aria-pressed={cur.eaten === k}
+                    className={`h-10 rounded-xl text-sm font-bold border ${cur.eaten === k ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
+                </div>
+              </div>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => { setItems(list => list.filter((_, i) => i !== sel)); setSel(null); setDirty(true); }} data-food-label-remove className="px-4 h-11 rounded-xl bg-gray-100 text-sm font-bold text-gray-600">빼기</button>
+                <button type="button" onClick={doneEditing} data-food-label-done className="flex-1 h-11 rounded-xl bg-gray-900 text-white text-sm font-bold">확인</button>
+              </div>
+            </div>
+          )}
+        </div>, document.body);
+    }
+
     function WorkoutBanner({ session, onOpen }) {
       const [now, setNow] = useState(Date.now());
       useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, []);
@@ -5846,9 +6143,13 @@
 
       const [reanalyzingId, setReanalyzingId] = useState(null);
       const [deleteConfirmId, setDeleteConfirmId] = useState(null);
+      const [alcoholEditLog, setAlcoholEditLog] = useState(null); // ★ v0.7.9 술의 양 고치기 창
       const [isMenuOpen, setIsMenuOpen] = useState(false);
       const [customCategory, setCustomCategory] = useState("");
       const [isCompressing, setIsCompressing] = useState(false);
+      const [foodPhoto, setFoodPhoto] = useState(null); // ★ v0.8.1 { id, index, name } 음식 사진 이름표 창
+      const [foodConfirm, setFoodConfirm] = useState(null); // ★ v0.8.2 { entry, items, loading } 새 사진 평가 전 확인
+      const detectAbortRef = useRef(null);
       const [lightboxImage, setLightboxImage] = useState(null); // ★ 타임라인 사진을 탭해서 원본 크기로 볼 때 사용
       const [exerciseLib, setExerciseLib] = useState(null); // ★ v0.5.1 종목 사전 { library, index }
       const [exerciseInfo, setExerciseInfo] = useState(null); // ★ v0.5.1 설명 창에 띄운 종목
@@ -7330,7 +7631,7 @@
         if (!pendingEntry) return;
         const entry = pendingEntry;
         setPendingEntry(null);
-        submitEntry(entry);
+        if (canConfirmFoods(entry)) startFoodConfirm(entry); else submitEntry(entry);
       };
 
       const discardPendingEntry = () => {
@@ -7478,6 +7779,54 @@
         setDraft({ isOpen: false, isEditMode: false, type: '', data: [], naturalText: '', memo: '', category: '', entrySource: 'general', timeAutoMessage: '', timeConfirmed: false, bp_sys: '', bp_dia: '', pulse: '', sugar: '', weight: '', sleep_hours: '', existingFoodName: '', existingIngredients: [] });
         setSysError("");
         nudgeViewportRepaint(); // ★ [버그수정] 메인화면 복귀 직후 터치 좌표 어긋남 방지
+        if (canConfirmFoods(entry)) startFoodConfirm(entry); else submitEntry(entry);
+      };
+
+      // ★ v0.8.2 새 식사 사진: AI가 음식 이름·자리만 먼저 찾고(짧은 요청), 사용자가 확인·고친 뒤 평가를 받는다.
+      // 찾기가 실패하거나 하나도 못 찾으면 예전처럼 바로 평가한다. 닫으면 "저장되지 않은 기록"에 남는다.
+      const startFoodConfirm = (entry) => {
+        detectAbortRef.current?.abort();
+        const controller = new AbortController();
+        detectAbortRef.current = controller;
+        setFoodConfirm({ entry, items: [], loading: true });
+        const timer = setTimeout(() => controller.abort(), 30000);
+        const p = entry.payload;
+        (async () => {
+          let labels = null;
+          try {
+            const res = await callAI('detectFoods', { base64Images: p.base64Images, memo: p.memo || '', naturalText: p.naturalText || '' }, controller.signal);
+            labels = res?.foodLabels || null;
+          } catch (err) { /* 찾기 실패: 확인 없이 평가 */ }
+          clearTimeout(timer);
+          if (detectAbortRef.current !== controller) return; // 닫았거나 건너뜀
+          detectAbortRef.current = null;
+          const items = labels?.items || [];
+          if (!items.length) { setFoodConfirm(null); submitEntry(entry); return; }
+          setFoodConfirm({ entry, items, loading: false });
+        })();
+      };
+      const stopFoodDetect = () => { const c = detectAbortRef.current; detectAbortRef.current = null; c?.abort(); };
+      const closeFoodConfirm = () => { stopFoodDetect(); setFoodConfirm(null); setPendingEntry(readPendingEntry(session?.user?.id)); };
+      const skipFoodConfirm = () => { stopFoodDetect(); const entry = foodConfirm?.entry; setFoodConfirm(null); if (entry) submitEntry(entry); };
+      const confirmFoods = (items) => {
+        const entry = foodConfirm?.entry;
+        if (!entry) return;
+        const next = { ...entry, payload: { ...entry.payload, confirmedLabels: items.length ? { version: 1, items } : null } };
+        savePendingEntry(next);
+        setFoodConfirm(null);
+        submitEntry(next);
+      };
+
+      // ★ v0.8.1 이름표를 고친 뒤 "다시 분석": 기록 수정과 같은 길(서버가 저장된 사진·고친 이름표·먹은 양을 함께 씀)
+      const reanalyzeFromLabels = (log) => {
+        let raw = {}; try { if (log.rawInput && log.rawInput.startsWith('{')) raw = JSON.parse(log.rawInput) || {}; else raw = { memo: log.rawInput || '' }; } catch { raw = {}; }
+        const payload = {
+          type: 'image', base64Images: log.imageUrl ? log.imageUrl.split(',').filter(Boolean) : [], naturalText: raw.naturalText || log.foodName || '', memo: raw.memo || '', date: log.date, time: log.time, category: log.category,
+          biometrics: null, disease: profile?.disease || '', aiMode: profile?.aiMode || 'normal',
+          existingFoodName: log.foodName, existingIngredients: log.ingredients,
+        };
+        const entry = { userId: session?.user?.id || null, payload, isEdit: true, editId: log.id, finalCategory: log.category, savedAt: new Date().toISOString() };
+        savePendingEntry(entry);
         submitEntry(entry);
       };
 
@@ -7838,6 +8187,25 @@
         ? getDaysArray().map((_, i) => { const d = parseDate(activeRange.start); d.setDate(d.getDate() + i); return formatDate(d); })
         : periodGrades.map(g => g.report_date);
       const gradeRank = { A: 5, B: 4, C: 3, D: 2, F: 1 };
+
+
+      // ★ v0.7.9 술의 양을 화면에서 고침(서버·AI 안 거침, 본인 기록만)
+      // ★ v0.8.1 사진 이름표 저장(AI 안 부름, 본인 기록만). 음식 목록(ingredients)도 고친 이름에 맞춘다.
+      const saveFoodLabels = async (log, items, withOrig) => {
+        const ingredients = syncIngredientsWithLabels(log.ingredients, withOrig);
+        const foodLabels = items.length ? { version: 1, source: 'manual', items } : null;
+        const { error } = await withAuthRetry(() => sb.from('logs').update({ food_labels: foodLabels, ingredients }).eq('id', log.id).eq('user_id', session.user.id));
+        if (error) throw error;
+        const apply = (item) => item.id === log.id ? { ...item, foodLabels, ingredients } : item;
+        setLogs(prev => prev.map(apply)); setPeriodLogs(prev => prev.map(apply));
+        return { ...log, foodLabels, ingredients };
+      };
+      const saveAlcoholInfo = async (log, info, isAlcohol) => {
+        const { error } = await withAuthRetry(() => sb.from('logs').update({ alcohol_info: info, is_alcohol: isAlcohol }).eq('id', log.id).eq('user_id', session.user.id));
+        if (error) throw error;
+        const apply = (item) => item.id === log.id ? { ...item, alcoholInfo: info, isAlcohol } : item;
+        setLogs(prev => prev.map(apply)); setPeriodLogs(prev => prev.map(apply));
+      };
 
       const alcoholGoal = getAlcoholGoalProgress(
         activeRange.start, activeRange.end, formatDate(new Date()),
@@ -8638,7 +9006,7 @@
                       <div className="flex-1 min-w-0 flex flex-col justify-start">
                         <div className="flex justify-between items-start mb-1">
                           <span className={`text-xs font-bold px-2 py-1 rounded-md flex items-center gap-1 ${isEx ? 'bg-green-100 text-green-700' : (isBio ? 'bg-red-100 text-red-700' : (isSupp ? 'bg-violet-100 text-violet-700' : 'bg-gray-100 text-gray-600'))}`}>
-                            {log.category} • {getRecordTimeLabel(log.category)} {log.time} {log.isAlcohol && <span className="text-[10px]">🍺</span>}{log.isAlcohol && log.alcoholInfo?.items?.length > 0 && <span className="ml-1 text-[11px] font-bold text-orange-600" data-log-alcohol>{formatAlcohol(log.alcoholInfo)}</span>}
+                            {log.category} • {getRecordTimeLabel(log.category)} {log.time} {log.isAlcohol && <span className="text-[10px]">🍺</span>}
                           </span>
 
                           {deleteConfirmId === log.id ? (
@@ -8661,10 +9029,28 @@
                         <div className="flex mt-1 items-start gap-2 group mb-1">
                           <h3 className="font-bold text-gray-800 text-lg flex-1 leading-tight">{log.foodName}</h3>
                         </div>
+                        {log.isAlcohol && (() => {
+                          const chip = alcoholChip(log);
+                          return (
+                            <button type="button" onClick={() => setAlcoholEditLog(log)} data-log-alcohol aria-label="술의 양 확인·고치기"
+                              className={`mb-1.5 inline-flex items-center gap-1.5 max-w-full text-left text-xs font-bold px-2.5 py-1.5 rounded-xl border ${chip.need ? 'bg-amber-50 border-amber-300 text-amber-800' : 'bg-orange-50 border-orange-100 text-orange-700'}`}>
+                              <span className="min-w-0">🍶 {chip.text}{chip.why ? ` · ${chip.why}` : ''}</span><span className="shrink-0 opacity-60">✎</span>
+                            </button>
+                          );
+                        })()}
 
-                        <p className="text-sm font-semibold text-gray-700 mb-2 whitespace-pre-wrap">
-                          {log.ingredients && log.ingredients.length > 0 ? (Array.isArray(log.ingredients) ? log.ingredients.join(' | ') : log.ingredients) : ''}
-                        </p>
+                        {!isEx && !isBio && !isSupp && images.length > 0 && Array.isArray(log.ingredients) && log.ingredients.length > 0 ? (
+                          <p className="text-sm font-semibold text-gray-700 mb-2 whitespace-pre-wrap" data-food-names>
+                            {log.ingredients.map((line, i) => (
+                              <React.Fragment key={i}>{i > 0 && ' | '}<span role="button" tabIndex={0} data-food-name className="cursor-pointer active:text-blue-600"
+                                onClick={() => { const name = foodNamePart(line) || String(line); const label = (log.foodLabels?.items || []).find(x => x.name === name); setFoodPhoto({ id: log.id, index: label?.photo || 0, name }); }}>{line}</span></React.Fragment>
+                            ))}
+                          </p>
+                        ) : (
+                          <p className="text-sm font-semibold text-gray-700 mb-2 whitespace-pre-wrap">
+                            {log.ingredients && log.ingredients.length > 0 ? (Array.isArray(log.ingredients) ? log.ingredients.join(' | ') : log.ingredients) : ''}
+                          </p>
+                        )}
 
                         {isEx && exerciseCardLines(log.exerciseMeta, exerciseLib?.index).length > 0 && (
                           <div className="mb-2 space-y-1 bg-green-50 rounded-xl px-3 py-2" data-exercise-details>
@@ -8695,9 +9081,16 @@
 
                         {images.length > 0 && (
                           <div className="flex gap-2 mb-3 overflow-x-auto no-scrollbar pt-1">
-                            {images.map((src, i) => (
-                              <img key={i} src={src} onClick={() => setLightboxImage(src)} className="w-20 h-20 md:w-24 md:h-24 object-cover rounded-2xl shrink-0 border border-gray-100 shadow-sm cursor-pointer active:opacity-80 transition" />
-                            ))}
+                            {images.map((src, i) => {
+                              const isMeal = !isEx && !isBio && !isSupp;
+                              const labelCount = (log.foodLabels?.items || []).filter(x => x.photo === i && x.box).length;
+                              return (
+                                <div key={i} className="relative shrink-0">
+                                  <img src={src} onClick={() => isMeal ? setFoodPhoto({ id: log.id, index: i }) : setLightboxImage(src)} className="w-20 h-20 md:w-24 md:h-24 object-cover rounded-2xl border border-gray-100 shadow-sm cursor-pointer active:opacity-80 transition" />
+                                  {isMeal && labelCount > 0 && <span className="absolute bottom-1 right-1 text-[10px] font-bold text-white bg-gray-900/70 px-1.5 py-0.5 rounded-md pointer-events-none" data-photo-label-count>🏷 {labelCount}</span>}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -9112,10 +9505,17 @@
                                 {hasAlc ? '🍺' : ''}
                               </div>
                               <span className={`text-[10px] md:text-xs font-bold ${hasAlc ? 'text-orange-600' : 'text-gray-400'}`}>{['일','월','화','수','목','금','토'][d.getDay()]}</span>
+                              <span className="h-3 -mt-1.5 text-[10px] font-bold text-orange-500 whitespace-nowrap" data-day-alcohol>{hasAlc ? (() => { const b = dayAlcoholBottles(periodLogs, dateStr); return b == null ? '양?' : `${b}병`; })() : ''}</span>
                             </div>
                           );
                         })}
                       </div>
+                      {alcoholGoal.days > 0 && (
+                        <p className="mt-3 text-xs text-gray-500 text-center" data-week-alcohol-free>
+                          안 마신 날 <b className="text-gray-800">{alcoholGoal.alcoholFree}일</b> / 지난 {alcoholGoal.days}일
+                          {(alcoholGoal.target || Number(profile?.goalAlcoholFreeWeekly) || 0) > 0 ? ` · 목표 ${alcoholGoal.target || Number(profile.goalAlcoholFreeWeekly)}일` : ''}
+                        </p>
+                      )}
                     </div>
 
                     <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
@@ -9593,6 +9993,14 @@
 
           {exerciseInfo && <ExerciseInfoSheet entry={exerciseInfo} library={exerciseLib?.library} onClose={() => setExerciseInfo(null)} />}
 
+          {foodPhoto && (() => {
+            const fl = logs.find(l => l.id === foodPhoto.id);
+            return fl ? <FoodPhotoViewer key={fl.id + (foodPhoto.name || '')} mode="edit" images={fl.imageUrl ? fl.imageUrl.split(',').filter(Boolean) : []} initialItems={fl.foodLabels?.items || []}
+              startIndex={foodPhoto.index} selectName={foodPhoto.name} onClose={() => setFoodPhoto(null)} onSave={(items, withOrig) => saveFoodLabels(fl, items, withOrig)} onReanalyze={reanalyzeFromLabels} /> : null;
+          })()}
+          {foodConfirm && <FoodPhotoViewer key={foodConfirm.loading ? 'finding' : 'found'} mode="confirm" images={foodConfirm.entry.payload.base64Images || []} initialItems={foodConfirm.items}
+            loading={foodConfirm.loading} onClose={closeFoodConfirm} onSkip={skipFoodConfirm} onConfirm={confirmFoods} />}
+
           {/* ★ 타임라인/업로드 미리보기 사진을 탭했을 때 원본 크기로 보여주는 라이트박스 */}
           {lightboxImage && (
             <div
@@ -9708,6 +10116,7 @@
             </div>
           )}
 
+          {alcoholEditLog && <AlcoholEditor log={alcoholEditLog} onClose={() => setAlcoholEditLog(null)} onSave={saveAlcoholInfo} />}
           <div className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-3 py-2 pb-safe shadow-[0_-10px_40px_rgba(0,0,0,0.05)] z-40" data-bottom-nav data-kb-hide>
             <div className={`max-w-lg mx-auto grid ${showRoutines ? 'grid-cols-5' : 'grid-cols-4'} items-center`}>
               <button aria-label="홈 화면" onClick={() => { if(activeTab === 'home') setCurrentDate(formatDate(new Date())); else setActiveTab('home'); }} className={`flex flex-col items-center py-2 min-w-0 transition ${activeTab === 'home' ? 'text-blue-600' : 'text-gray-400 hover:text-gray-600'}`}>
