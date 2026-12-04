@@ -49,7 +49,7 @@ const f = (ctx, t) => ctx.formatAlcohol(ctx.parseAlcoholText(t));
   assert.deepEqual([ai.source, ai.items.length, ai.items[0].ml], ['ai', 1, 710], 'AI fills photos; impossible numbers dropped');
   assert.equal(server.buildAlcoholInfo(true, '사진', []), null);
   assert.ok(src.includes('"alcoholItems": [{"kind": "소주", "amount": 1, "unit": "병"}]') && src.includes('양을 알 수 없으면 빈 배열로 두고 지어내지 마세요'));
-  assert.ok(src.includes('alcohol_info: alcoholInfo,\n    })\n    .select()') && src.includes('supplement_info: supplementInfo, alcohol_info: alcoholInfo,\n  };'), 'saved on new and edited records');
+  assert.ok(/alcohol_info: alcoholInfo,( food_labels: foodLabels,)?\n    \}\)\n    \.select\(\)/.test(src) && /supplement_info: supplementInfo, alcohol_info: alcoholInfo,( food_labels: foodLabels,)?\n  \};/.test(src), 'saved on new and edited records'); // v0.0.30부터 food_labels가 뒤에 붙음
   assert.ok(src.includes('alcoholSoju: { label: "음주량(소주 환산, 양을 적은 기록만)"') && src.includes('기록된 양은 소주로 환산해 약'));
   pass('server: rules first, AI only for photos, used in summaries');
 }

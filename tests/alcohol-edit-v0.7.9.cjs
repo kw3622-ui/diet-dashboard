@@ -50,7 +50,7 @@ vm.runInContext(cut('const formatExerciseSet = (s) => {', '// ★ v0.3.8 항목�
   pass('screen');
 }
 {
-  assert.ok(server.includes('followup_question, followup_answer, alcohol_info")'), 'reads the stored amount');
+  assert.ok(server.includes('followup_question, followup_answer, alcohol_info'), 'reads the stored amount');
   assert.ok(server.includes('const keepManualAlcohol = unchanged && stored.alcohol_info?.source === "manual";'));
   assert.ok(server.includes('const alcoholInfo = keepManualAlcohol ? stored.alcohol_info : buildAlcoholInfo(isAlcohol, sourceText, aiData.alcoholItems);'));
   assert.ok(server.includes('const isAlcohol = Boolean(aiData.isAlcohol) || keepManualAlcohol;'));
