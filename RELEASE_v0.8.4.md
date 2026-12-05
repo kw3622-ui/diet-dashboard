@@ -52,6 +52,10 @@ v0.8.3(운영)을 바탕으로 합니다. DB·서버 변경은 없습니다(`hea
 
 - 시험 페이지 `index_v0.8.4.html`(실제 계정으로 열어 보기: `node tools/serve.cjs` → `http://localhost:8765/index_v0.8.4.html`, 또는 GitHub Pages의 같은 파일)
 
+## 운영 반영
+
+- 2026-12-05 운영 `index.html`을 v0.8.4로 교체, `version.json` 0.8.4(열어 둔 앱에 새 버전 안내). 교체 전 운영(v0.8.3)은 `index_rollback_pre_v0.8.4.html`. 이제 운영 화면에서도 검진 고치기 때 결과지 항목이 유지됨.
+
 ## 되돌리기
 
 - 시험판이므로 운영에는 영향이 없습니다. 운영에 반영한 뒤라면 `index_rollback_pre_v0.8.4.html`로 되돌리고 `version.json`을 그 버전으로 맞춥니다.
