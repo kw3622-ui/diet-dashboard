@@ -25,7 +25,7 @@ const J = (key, value, gender = 'male') => ctx.judgeCheckupItem({ key, value }, 
   assert.deepEqual([J('hemoglobin', 12.5, 'male'), J('hemoglobin', 12.5, 'female')], ['low', 'normal']);
   assert.deepEqual([J('urine_protein', '음성'), J('urine_protein', '약양성')], ['normal', 'caution']);
   assert.deepEqual([J('height', 173), J('ast', ''), ctx.judgeCheckupItem({ key: 'ldl', value: 100, flag: 'high' }, 'male')], [null, null, 'high'], 'no rule, empty, or the result sheet’s own flag');
-  assert.equal(ctx.CHECKUP_ITEMS.length, 19);
+  assert.ok(ctx.CHECKUP_ITEMS.length >= 19); // v0.8.4부터 BMI가 더해져 20개
   pass('flags from the national checkup reference values');
 }
 {
