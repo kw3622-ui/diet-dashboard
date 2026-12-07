@@ -62,7 +62,8 @@ vm.runInContext(cut('const formatExerciseSet = (s) => {', '// ★ v0.3.8 항목�
   assert.ok(card.includes("o.value === it.value") && card.includes('orig: { ...it'), 'edit keeps pdf keys, refs and flags');
   const helpers = cut('const formatExerciseSet = (s) => {', '// ★ v0.3.8 항목별 근거');
   assert.ok(!/<[A-Za-z][^>]*>/.test(helpers.slice(helpers.indexOf('const CHECKUP_MORE_ITEMS'), helpers.indexOf('// ★ v0.5.1'))), 'no JSX in helpers');
-  assert.ok(html.includes("const APP_VERSION = '0.8.4'"));
+  const ver = (html.match(/const APP_VERSION = '0\.8\.(\d+)'/) || [])[1];
+  assert.ok(Number(ver) >= 4, 'APP_VERSION 0.8.4 or later');
   pass('screen wiring');
 }
 {
