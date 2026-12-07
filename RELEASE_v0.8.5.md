@@ -41,6 +41,10 @@ v0.8.4(운영)를 바탕으로 합니다. 서버 v0.0.32와 함께 씁니다. DB
 - 서버 v0.0.32: 2026-12-07 배포함.
 - 시험 페이지 `index_v0.8.5.html`. 실제 계정으로 열어 보려면 `node tools/serve.cjs` → `http://localhost:8765/index_v0.8.5.html`, 또는 GitHub Pages의 같은 파일.
 
+## 운영 반영
+
+- 2026-12-07 운영 `index.html`을 v0.8.5로 교체, `version.json` 0.8.5(열어 둔 앱에 새 버전 안내). 교체 전 운영(v0.8.4)은 `index_rollback_pre_v0.8.5.html`. `new-version-v0.8.3`·`food-amount-v0.8.5`·`checkup-yearly-v0.8.4`를 운영 파일에 실행해 통과.
+
 ## 되돌리기
 
 - 시험판이므로 운영에는 영향이 없습니다.

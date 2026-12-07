@@ -368,9 +368,31 @@
     // ★ v0.8.1 사진 속 음식 이름표: 먹은 양, 이름을 고치면 음식 목록도 맞춘다(번호는 그대로 둠: 건강 태그가 번호를 씀). v0.8.2: 카드 음식 목록은 예전 모양으로.
     const FOOD_EATEN = [['all', '다 먹음'], ['half', '반'], ['little', '조금'], ['none', '안 먹음']];
     const foodEatenLabel = (k) => (FOOD_EATEN.find(x => x[0] === k) || [])[1] || '';
+    // ★ v0.8.5 먹은 양 직접: 숫자 + 단위(고르기만, 직접 쓰지 않음). 서버 v0.0.32와 같은 단위 목록.
+    const FOOD_AMOUNT_UNITS = ['병', '캔', '잔', '컵', 'ml', '개', '그릇', '공기', '숟갈', '조각', 'g'];
+    const parseFoodAmountNumber = (text) => {
+      const s = String(text ?? '').trim().replace(',', '.');
+      if (!/^\d{1,4}(\.\d{1,2})?$/.test(s)) return null;
+      const n = Number(s);
+      return n > 0 && n <= 2000 ? n : null;
+    };
+    const cleanFoodAmount = (a) => {
+      const n = parseFoodAmountNumber(a?.n);
+      return n != null && FOOD_AMOUNT_UNITS.includes(a?.unit) ? { n, unit: a.unit } : null;
+    };
+    const foodAmountText = (a) => { const c = cleanFoodAmount(a); return c ? c.n + c.unit : ''; };
+    // 음식 이름으로 처음 고를 단위(바꿀 수 있음)
+    const guessFoodUnit = (name) => {
+      const s = String(name || '');
+      if (/맥주|소주|막걸리|와인|콜라|사이다|탄산|생수|물$/.test(s)) return '병';
+      if (/커피|아메리카노|라떼|차$|녹차|홍차/.test(s)) return '잔';
+      if (/우유|주스|두유|요구르트|음료/.test(s)) return 'ml';
+      return '그릇';
+    };
+    const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.8.4';
+    const APP_VERSION = '0.8.5';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -4090,7 +4112,11 @@
       }, [sel, kb, vvTick, photo, cur?.box, items.length]);
       const setCur = (patch) => { setItems(list => list.map((x, i) => i === sel ? { ...x, ...patch } : x)); setDirty(true); };
       const doneEditing = () => { setItems(list => list.filter(x => String(x.name || '').trim())); setSel(null); };
-      const cleaned = () => items.filter(x => String(x.name || '').trim()).map(x => ({ ...x, name: String(x.name).trim().slice(0, 30) }));
+      const cleaned = () => items.filter(x => String(x.name || '').trim()).map(({ _amountOpen, ...x }) => {
+        const amount = cleanFoodAmount(x.amount);
+        const { amount: _a, ...rest } = x;
+        return amount ? { ...rest, name: String(x.name).trim().slice(0, 30), eaten: null, amount } : { ...rest, name: String(x.name).trim().slice(0, 30) };
+      });
       const addAt = (e) => {
         if (loading) return;
         if (sel != null) { doneEditing(); return; }
@@ -4140,7 +4166,7 @@
                 <button key={i} type="button" onClick={(e) => { e.stopPropagation(); setSel(i); }} data-food-label
                   style={{ top: `${labelCenter(x.box).top}%`, left: `${labelCenter(x.box).left}%` }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap text-xs font-bold px-2.5 py-1 rounded-full shadow-lg border ${sel === i ? 'bg-amber-300 text-gray-900 border-amber-200' : 'bg-gray-900/80 text-white border-white/40'}`}>
-                  {x.name || '새 이름표'}{x.eaten ? ` · ${foodEatenLabel(x.eaten)}` : ''}
+                  {x.name || '새 이름표'}{foodLabelEatenText(x) ? ` · ${foodLabelEatenText(x)}` : ''}
                 </button>
               ))}
             </div>
@@ -4178,10 +4204,31 @@
               {!cur.box && <p className="text-[11px] text-gray-400 -mt-1.5">사진 위 자리가 없는 음식이에요(이름만 고쳐요)</p>}
               <div>
                 <p className="text-xs text-gray-500 mb-1.5">먹은 양 <span className="text-gray-400">(안 골라도 돼요)</span></p>
-                <div className="grid grid-cols-4 gap-1.5" data-food-eaten>
-                  {FOOD_EATEN.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ eaten: cur.eaten === k ? null : k })} aria-pressed={cur.eaten === k}
+                <div className="grid grid-cols-5 gap-1.5" data-food-eaten>
+                  {FOOD_EATEN.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ eaten: cur.eaten === k ? null : k, amount: null, _amountOpen: false })} aria-pressed={cur.eaten === k}
                     className={`h-10 rounded-xl text-sm font-bold border ${cur.eaten === k ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
+                  {(() => { const on = Boolean(cur.amount || cur._amountOpen); return (
+                    <button type="button" data-food-amount-toggle aria-pressed={on}
+                      onClick={() => setCur(on ? { amount: null, _amountOpen: false } : { eaten: null, _amountOpen: true, amount: { n: '', unit: guessFoodUnit(cur.name) } })}
+                      className={`h-10 rounded-xl text-sm font-bold border ${on ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>직접</button>
+                  ); })()}
                 </div>
+                {(cur.amount || cur._amountOpen) && (
+                  <div className="mt-2 space-y-1.5" data-food-amount>
+                    <div className="flex items-center gap-2">
+                      <input value={cur.amount?.n ?? ''} inputMode="decimal" enterKeyHint="done" maxLength={7} placeholder="숫자" aria-label="먹은 양 숫자" data-food-amount-n
+                        onChange={e => setCur({ amount: { n: e.target.value.replace(/[^0-9.,]/g, ''), unit: cur.amount?.unit || guessFoodUnit(cur.name) } })}
+                        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                        className={`w-24 h-10 rounded-xl border px-3 text-base font-bold text-gray-800 ${cur.amount?.n && parseFoodAmountNumber(cur.amount.n) == null ? 'border-red-300' : 'border-gray-200'}`} />
+                      <span className="text-sm font-bold text-gray-700">{cur.amount?.unit || ''}</span>
+                      {cur.amount?.n && parseFoodAmountNumber(cur.amount.n) == null && <span className="text-[11px] text-red-500">0보다 크고 2000 이하로</span>}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5" data-food-amount-units>
+                      {FOOD_AMOUNT_UNITS.map(u => <button key={u} type="button" onClick={() => setCur({ amount: { n: cur.amount?.n ?? '', unit: u } })} aria-pressed={cur.amount?.unit === u}
+                        className={`px-2.5 h-8 rounded-lg text-xs font-bold border ${cur.amount?.unit === u ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-600 border-gray-200'}`}>{u}</button>)}
+                    </div>
+                  </div>
+                )}
               </div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => { setItems(list => list.filter((_, i) => i !== sel)); setSel(null); setDirty(true); }} data-food-label-remove className="px-4 h-11 rounded-xl bg-gray-100 text-sm font-bold text-gray-600">빼기</button>
