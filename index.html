@@ -366,8 +366,12 @@
       return known.length ? Math.round(known.reduce((n, l) => n + (Number(l.alcoholInfo.sojuBottles) || 0), 0) * 10) / 10 : null;
     };
     // ★ v0.8.1 사진 속 음식 이름표: 먹은 양, 이름을 고치면 음식 목록도 맞춘다(번호는 그대로 둠: 건강 태그가 번호를 씀). v0.8.2: 카드 음식 목록은 예전 모양으로.
-    const FOOD_EATEN = [['all', '다 먹음'], ['half', '반'], ['little', '조금'], ['none', '안 먹음']];
-    const foodEatenLabel = (k) => (FOOD_EATEN.find(x => x[0] === k) || [])[1] || '';
+    // ★ v0.8.6 먹은 양은 사진 속 전체 중 내 몫(¼ 단위). 예전 '조금'은 보여 주기만 한다.
+    const FOOD_EATEN = [['none', '안 먹음'], ['quarter', '¼'], ['half', '½'], ['three', '¾'], ['all', '다']];
+    const FOOD_EATEN_TEXT = { none: '안 먹음', quarter: '¼', half: '½', three: '¾', all: '다 먹음', little: '조금' };
+    const foodEatenLabel = (k) => FOOD_EATEN_TEXT[k] || '';
+    // ★ v0.8.6 함께 먹은 사람(1~4, 4는 4명 이상). 1명은 저장하지 않는다.
+    const cleanFoodPeople = (n) => { const v = Number(n); return Number.isInteger(v) && v >= 2 && v <= 4 ? v : 1; };
     // ★ v0.8.5 먹은 양 직접: 숫자 + 단위(고르기만, 직접 쓰지 않음). 서버 v0.0.32와 같은 단위 목록.
     const FOOD_AMOUNT_UNITS = ['병', '캔', '잔', '컵', 'ml', '개', '그릇', '공기', '숟갈', '조각', 'g'];
     const parseFoodAmountNumber = (text) => {
@@ -392,7 +396,7 @@
     const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.8.5';
+    const APP_VERSION = '0.8.6';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -4062,7 +4066,7 @@
     // ★ v0.8.1 음식 사진 보기: 이름표(켜기·끄기), 누르면 이름·먹은 양 고치기·빼기, 빈 곳을 누르면 이름표 넣기.
     // ★ v0.8.2 mode 'confirm': 새 사진을 평가받기 전에 확인(이대로 평가받기). 고치는 창은 아래 팝업이고 키보드가 뜨면 키보드 위로 붙는다.
     //   사진 크기는 처음 크기로 고정, 키보드는 이름 칸을 눌렀을 때만, 키보드가 움직이는 0.4초 동안은 누르기 막음, 고르는 음식이 팝업에 가리지 않게 사진을 옮긴다.
-    function FoodPhotoViewer({ images, initialItems, startIndex, selectName, mode, loading, onClose, onSave, onReanalyze, onConfirm, onSkip }) {
+    function FoodPhotoViewer({ images, initialItems, initialPeople, startIndex, selectName, mode, loading, onClose, onSave, onReanalyze, onConfirm, onSkip }) {
       const confirmMode = mode === 'confirm';
       const [init] = useState(() => {
         const list = (initialItems || []).map(x => ({ ...x, _orig: x.name }));
@@ -4079,6 +4083,7 @@
       const [sel, setSel] = useState(init.sel);
       const [show, setShow] = useState(true);
       const [dirty, setDirty] = useState(false);
+      const [people, setPeople] = useState(() => cleanFoodPeople(initialPeople));
       const [saving, setSaving] = useState(false);
       const [error, setError] = useState('');
       const [askClose, setAskClose] = useState(false);
@@ -4130,12 +4135,12 @@
         setSaving(true); setError('');
         const kept = cleaned();
         try {
-          const updated = await onSave(kept.map(({ _orig, ...x }) => x), kept);
+          const updated = await onSave(kept.map(({ _orig, ...x }) => x), kept, people);
           onClose();
           if (thenReanalyze) onReanalyze(updated);
         } catch (e) { setError('저장하지 못했어요. ' + (e?.message || '')); setSaving(false); }
       };
-      const confirm = () => { setSaving(true); onConfirm(cleaned().map(({ _orig, ...x }) => x)); };
+      const confirm = () => { setSaving(true); onConfirm(cleaned().map(({ _orig, ...x }) => x), people); };
       const close = () => { if ((dirty || (confirmMode && !loading)) && !askClose) { setAskClose(true); return; } onClose(); };
       const guardClick = (e) => {
         if (performance.now() < guardRef.current && e.target.closest && e.target.closest('button, [data-food-photo-area]')) { e.preventDefault(); e.stopPropagation(); }
@@ -4172,6 +4177,13 @@
             </div>
           </div>
           <div className="px-4 pb-[calc(env(safe-area-inset-bottom)+16px)] pt-2 space-y-2 relative z-10 bg-black">
+            {!(confirmMode && loading) && (
+              <div className="flex items-center justify-center gap-1.5" data-food-people>
+                <span className="text-xs text-gray-300 mr-1">함께 먹은 사람</span>
+                {[1, 2, 3, 4].map(n => <button key={n} type="button" onClick={() => { setPeople(n); setDirty(true); }} aria-pressed={people === n}
+                  className={`h-8 px-2.5 rounded-lg text-xs font-bold ${people === n ? 'bg-white text-gray-900' : 'bg-white/15 text-white'}`}>{n === 4 ? '4명+' : n + '명'}</button>)}
+              </div>
+            )}
             {error && <p className="text-xs text-red-300">{error}</p>}
             {confirmMode ? (loading ? (
               <div className="space-y-2">
@@ -4203,8 +4215,8 @@
                 className="w-full h-11 rounded-xl border border-gray-200 px-3 text-base font-bold text-gray-800" />
               {!cur.box && <p className="text-[11px] text-gray-400 -mt-1.5">사진 위 자리가 없는 음식이에요(이름만 고쳐요)</p>}
               <div>
-                <p className="text-xs text-gray-500 mb-1.5">먹은 양 <span className="text-gray-400">(안 골라도 돼요)</span></p>
-                <div className="grid grid-cols-5 gap-1.5" data-food-eaten>
+                <p className="text-xs text-gray-500 mb-1.5">먹은 양 <span className="text-gray-400">· 사진 속 전체 중 내가 먹은 만큼 (안 골라도 돼요)</span></p>
+                <div className="grid grid-cols-6 gap-1.5" data-food-eaten>
                   {FOOD_EATEN.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ eaten: cur.eaten === k ? null : k, amount: null, _amountOpen: false })} aria-pressed={cur.eaten === k}
                     className={`h-10 rounded-xl text-sm font-bold border ${cur.eaten === k ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
                   {(() => { const on = Boolean(cur.amount || cur._amountOpen); return (
@@ -8072,10 +8084,11 @@
       const stopFoodDetect = () => { const c = detectAbortRef.current; detectAbortRef.current = null; c?.abort(); };
       const closeFoodConfirm = () => { stopFoodDetect(); setFoodConfirm(null); setPendingEntry(readPendingEntry(session?.user?.id)); };
       const skipFoodConfirm = () => { stopFoodDetect(); const entry = foodConfirm?.entry; setFoodConfirm(null); if (entry) submitEntry(entry); };
-      const confirmFoods = (items) => {
+      const confirmFoods = (items, people) => {
         const entry = foodConfirm?.entry;
         if (!entry) return;
-        const next = { ...entry, payload: { ...entry.payload, confirmedLabels: items.length ? { version: 1, items } : null } };
+        const p = cleanFoodPeople(people);
+        const next = { ...entry, payload: { ...entry.payload, confirmedLabels: items.length ? { version: 1, items, ...(p > 1 ? { people: p } : {}) } : null } };
         savePendingEntry(next);
         setFoodConfirm(null);
         submitEntry(next);
@@ -8455,9 +8468,10 @@
 
       // ★ v0.7.9 술의 양을 화면에서 고침(서버·AI 안 거침, 본인 기록만)
       // ★ v0.8.1 사진 이름표 저장(AI 안 부름, 본인 기록만). 음식 목록(ingredients)도 고친 이름에 맞춘다.
-      const saveFoodLabels = async (log, items, withOrig) => {
+      const saveFoodLabels = async (log, items, withOrig, people) => {
         const ingredients = syncIngredientsWithLabels(log.ingredients, withOrig);
-        const foodLabels = items.length ? { version: 1, source: 'manual', items } : null;
+        const p = cleanFoodPeople(people);
+        const foodLabels = items.length ? { version: 1, source: 'manual', items, ...(p > 1 ? { people: p } : {}) } : null;
         const { error } = await withAuthRetry(() => sb.from('logs').update({ food_labels: foodLabels, ingredients }).eq('id', log.id).eq('user_id', session.user.id));
         if (error) throw error;
         const apply = (item) => item.id === log.id ? { ...item, foodLabels, ingredients } : item;
@@ -10266,7 +10280,7 @@
           {foodPhoto && (() => {
             const fl = logs.find(l => l.id === foodPhoto.id);
             return fl ? <FoodPhotoViewer key={fl.id + (foodPhoto.name || '')} mode="edit" images={fl.imageUrl ? fl.imageUrl.split(',').filter(Boolean) : []} initialItems={fl.foodLabels?.items || []}
-              startIndex={foodPhoto.index} selectName={foodPhoto.name} onClose={() => setFoodPhoto(null)} onSave={(items, withOrig) => saveFoodLabels(fl, items, withOrig)} onReanalyze={reanalyzeFromLabels} /> : null;
+              initialPeople={fl.foodLabels?.people} startIndex={foodPhoto.index} selectName={foodPhoto.name} onClose={() => setFoodPhoto(null)} onSave={(items, withOrig, people) => saveFoodLabels(fl, items, withOrig, people)} onReanalyze={reanalyzeFromLabels} /> : null;
           })()}
           {foodConfirm && <FoodPhotoViewer key={foodConfirm.loading ? 'finding' : 'found'} mode="confirm" images={foodConfirm.entry.payload.base64Images || []} initialItems={foodConfirm.items}
             loading={foodConfirm.loading} onClose={closeFoodConfirm} onSkip={skipFoodConfirm} onConfirm={confirmFoods} />}
