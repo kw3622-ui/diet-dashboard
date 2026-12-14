@@ -372,6 +372,10 @@
     const foodEatenLabel = (k) => FOOD_EATEN_TEXT[k] || '';
     // ★ v0.8.6 함께 먹은 사람(1~4, 4는 4명 이상). 1명은 저장하지 않는다.
     const cleanFoodPeople = (n) => { const v = Number(n); return Number.isInteger(v) && v >= 2 && v <= 4 ? v : 1; };
+    // ★ v0.8.7 2명 이상일 때 음식마다 혼자/나눠 먹음. 고르지 않았으면 이름으로 짐작(전골·찌개·고기 등은 나눠 먹음). 먹은 양은 나눠 먹으면 내 몫 기준.
+    const guessFoodShared = (name) => /전골|찌개|탕$|국$|샤브|고기|삼겹|갈비|목살|보쌈|족발|치킨|피자|안주|파전|전$|회$|모둠|볶음$|닭/.test(String(name || ''));
+    const foodIsShared = (x) => typeof x?.shared === 'boolean' ? x.shared : guessFoodShared(x?.name);
+    const foodPeopleText = (people) => people >= 4 ? '4명 이상' : people + '명';
     // ★ v0.8.5 먹은 양 직접: 숫자 + 단위(고르기만, 직접 쓰지 않음). 서버 v0.0.32와 같은 단위 목록.
     const FOOD_AMOUNT_UNITS = ['병', '캔', '잔', '컵', 'ml', '개', '그릇', '공기', '숟갈', '조각', 'g'];
     const parseFoodAmountNumber = (text) => {
@@ -396,7 +400,7 @@
     const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.8.6';
+    const APP_VERSION = '0.8.7';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -4135,12 +4139,13 @@
         setSaving(true); setError('');
         const kept = cleaned();
         try {
-          const updated = await onSave(kept.map(({ _orig, ...x }) => x), kept, people);
+          const updated = await onSave(kept.map(({ _orig, ...x }) => withShared(x)), kept, people);
           onClose();
           if (thenReanalyze) onReanalyze(updated);
         } catch (e) { setError('저장하지 못했어요. ' + (e?.message || '')); setSaving(false); }
       };
-      const confirm = () => { setSaving(true); onConfirm(cleaned().map(({ _orig, ...x }) => x), people); };
+      const confirm = () => { setSaving(true); onConfirm(cleaned().map(({ _orig, ...x }) => withShared(x)), people); };
+      function withShared(x) { const { shared, ...rest } = x; return people > 1 ? { ...rest, shared: foodIsShared(x) } : rest; }
       const close = () => { if ((dirty || (confirmMode && !loading)) && !askClose) { setAskClose(true); return; } onClose(); };
       const guardClick = (e) => {
         if (performance.now() < guardRef.current && e.target.closest && e.target.closest('button, [data-food-photo-area]')) { e.preventDefault(); e.stopPropagation(); }
@@ -4171,7 +4176,7 @@
                 <button key={i} type="button" onClick={(e) => { e.stopPropagation(); setSel(i); }} data-food-label
                   style={{ top: `${labelCenter(x.box).top}%`, left: `${labelCenter(x.box).left}%` }}
                   className={`absolute -translate-x-1/2 -translate-y-1/2 whitespace-nowrap text-xs font-bold px-2.5 py-1 rounded-full shadow-lg border ${sel === i ? 'bg-amber-300 text-gray-900 border-amber-200' : 'bg-gray-900/80 text-white border-white/40'}`}>
-                  {x.name || '새 이름표'}{foodLabelEatenText(x) ? ` · ${foodLabelEatenText(x)}` : ''}
+                  {x.name || '새 이름표'}{people > 1 && foodIsShared(x) ? ' 👥' : ''}{foodLabelEatenText(x) ? ` · ${foodLabelEatenText(x)}` : ''}
                 </button>
               ))}
             </div>
@@ -4215,7 +4220,13 @@
                 className="w-full h-11 rounded-xl border border-gray-200 px-3 text-base font-bold text-gray-800" />
               {!cur.box && <p className="text-[11px] text-gray-400 -mt-1.5">사진 위 자리가 없는 음식이에요(이름만 고쳐요)</p>}
               <div>
-                <p className="text-xs text-gray-500 mb-1.5">먹은 양 <span className="text-gray-400">· 사진 속 전체 중 내가 먹은 만큼 (안 골라도 돼요)</span></p>
+                {people > 1 && (
+                  <div className="grid grid-cols-2 gap-1.5 mb-2" data-food-shared>
+                    {[[false, '혼자 먹음'], [true, '👥 나눠 먹음']].map(([v, label]) => <button key={label} type="button" onClick={() => setCur({ shared: v })} aria-pressed={foodIsShared(cur) === v}
+                      className={`h-9 rounded-xl text-sm font-bold border ${foodIsShared(cur) === v ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
+                  </div>
+                )}
+                <p className="text-xs text-gray-500 mb-1.5">먹은 양 <span className="text-gray-400" data-food-eaten-hint>· {people > 1 ? (foodIsShared(cur) ? `내 몫(${foodPeopleText(people)} 중 1인분) 중 먹은 만큼` : '이 음식 중 먹은 만큼') : '사진 속 전체 중 내가 먹은 만큼'} (안 골라도 돼요)</span></p>
                 <div className="grid grid-cols-6 gap-1.5" data-food-eaten>
                   {FOOD_EATEN.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ eaten: cur.eaten === k ? null : k, amount: null, _amountOpen: false })} aria-pressed={cur.eaten === k}
                     className={`h-10 rounded-xl text-sm font-bold border ${cur.eaten === k ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
@@ -4526,6 +4537,8 @@
       const changeRestSize = (small) => update(s => ({ ...s, restSmall: small }));
       const [recoMoreOpen, setRecoMoreOpen] = useState(false); // ★ v0.7.3 추천 조건 펼치기
       const [recoAddOpen, setRecoAddOpen] = useState(false); // 추천에 종목 더 넣기
+      const [recoAddQuery, setRecoAddQuery] = useState(''); // ★ v0.8.7 종목 더 넣기: 검색
+      const [recoAddPart, setRecoAddPart] = useState(null); // ★ v0.8.7 종목 더 넣기: 펼친 부위(하나)
       const [openItemId, setOpenItemId] = useState(null); // ★ v0.7.3 직접 펼친 종목(없으면 아직 안 끝난 첫 종목)
       const [expandAll, setExpandAll] = useState(false);
       const [reorderMode, setReorderMode] = useState(false); // ★ v0.7.4 순서 바꾸기
@@ -5007,15 +5020,38 @@
                   <div className="bg-white rounded-2xl p-3" data-reco-add>
                     <div className="flex items-center justify-between mb-1.5"><p className="text-xs font-bold text-gray-700">{WORKOUT_PLACE_LABELS[session.location]} 종목에서 더 넣기</p>
                       <button type="button" onClick={() => setRecoAddOpen(false)} className="text-xs font-bold text-gray-500 px-2 py-1">닫기</button></div>
-                    {groupExercisesByPart(placeKeys.filter(k => !recoItems.some(r => r.key === k)), k => entryFor(k)).map(g => (
-                      <div key={g.key} className="mt-1.5">
-                        <p className="text-[11px] font-bold text-gray-400">{g.label}</p>
-                        <div className="flex flex-wrap gap-1 mt-0.5">
-                          {g.items.map(k => { const on = (reco.extra || []).includes(k); return <button key={k} type="button" onClick={() => toggleRecoExtra(k)} data-reco-extra={k}
-                            className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{on ? '✓ ' : ''}{placeExerciseName(k, byKey)}</button>; })}
-                        </div>
-                      </div>
-                    ))}
+                    {(() => {
+                      const chip = (k) => { const on = (reco.extra || []).includes(k); return <button key={k} type="button" onClick={() => toggleRecoExtra(k)} data-reco-extra={k}
+                        className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{on ? '✓ ' : ''}{placeExerciseName(k, byKey)}</button>; };
+                      const exclude = recoItems.map(r => r.key);
+                      const partOf = (e) => String(e.targets?.[0] || '').split('.')[0];
+                      const found = recoAddQuery.trim() ? searchExerciseLibrary(library, recoAddQuery, exclude)
+                        : recoAddPart ? searchExerciseLibrary(library, '', exclude).filter(e => recoAddPart === 'other' ? !EXERCISE_PARTS.some(p => p.key === partOf(e)) : partOf(e) === recoAddPart) : [];
+                      const sections = [
+                        { key: 'place', label: `${WORKOUT_PLACE_LABELS[session.location]} 종목`, keys: found.filter(e => placeKeys.includes(e.key)).map(e => e.key) },
+                        { key: 'other', label: '그 밖의 종목', keys: found.filter(e => !placeKeys.includes(e.key)).map(e => e.key) },
+                      ].filter(s => s.keys.length);
+                      return (
+                        <>
+                          {(reco.extra || []).length > 0 && <div className="flex flex-wrap gap-1 mb-2" data-reco-extra-picked>{(reco.extra || []).filter(k => entryFor(k)).map(chip)}</div>}
+                          <input value={recoAddQuery} onChange={e => setRecoAddQuery(e.target.value)} placeholder="종목 이름 (예: 레그 컬, 풀다운)" data-reco-add-search
+                            className="w-full h-10 rounded-xl border border-gray-200 px-3 text-sm" />
+                          {!recoAddQuery.trim() && (
+                            <div className="flex flex-wrap gap-1 mt-2" data-reco-add-parts>
+                              {[...EXERCISE_PARTS.map(p => [p.key, p.label]), ['other', '기타']].map(([k, label]) => <button key={k} type="button" onClick={() => setRecoAddPart(recoAddPart === k ? null : k)} aria-pressed={recoAddPart === k} data-reco-add-part={k}
+                                className={`text-xs font-bold px-3 py-1.5 rounded-lg border ${recoAddPart === k ? 'bg-gray-800 text-white border-gray-800' : 'bg-gray-50 text-gray-600 border-gray-200'}`}>{label}</button>)}
+                            </div>
+                          )}
+                          {sections.map(s => (
+                            <div key={s.key} className="mt-2">
+                              <p className="text-[11px] font-bold text-gray-400">{s.label}</p>
+                              <div className="flex flex-wrap gap-1 mt-0.5">{s.keys.map(chip)}</div>
+                            </div>
+                          ))}
+                          {(recoAddQuery.trim() || recoAddPart) && !sections.length && <p className="text-xs text-gray-400 mt-2">찾는 종목이 없어요</p>}
+                        </>
+                      );
+                    })()}
                   </div>
                 ) : (
                   <button type="button" onClick={() => setRecoAddOpen(true)} data-reco-add-open className="w-full py-2.5 rounded-xl bg-white text-green-800 text-sm font-bold border border-green-200">+ 종목 더 넣기</button>
@@ -5217,7 +5253,7 @@
                   className="text-xs font-bold bg-white border border-amber-200 px-2.5 py-1.5 rounded-lg">모두 했음으로 표시</button>
               </div>
             )}
-            {(() => { const unrated = session.items.filter(it => sessionItemDone(it) && !it.effort); return unrated.length > 0 && !session.editLogId && (
+            {(() => { const gone = new Set([...(session.removedItems || []).map(it => it.key), ...(session.skippedToday || [])]); const unrated = session.items.filter(it => sessionItemDone(it) && !it.effort && !gone.has(it.key)); return unrated.length > 0 && !session.editLogId && (
               <div className="bg-white rounded-3xl p-4 shadow-sm space-y-3" data-finish-efforts>
                 <h3 className="font-bold text-gray-800">종목별로 어땠나요? <span className="text-xs font-normal text-gray-400">고르지 않아도 돼요</span></h3>
                 {unrated.slice(0, 8).map(it => <div key={sessionItemId(session.items, session.items.indexOf(it))}>{effortChips(it, session.items.indexOf(it), false)}</div>)}
