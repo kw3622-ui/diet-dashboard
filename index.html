@@ -400,7 +400,7 @@
     const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.8.9';
+    const APP_VERSION = '0.9.0';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -4554,7 +4554,6 @@
       const changeRestSize = (small) => update(s => ({ ...s, restSmall: small }));
       const [recoMoreOpen, setRecoMoreOpen] = useState(false); // ★ v0.7.3 추천 조건 펼치기
       const [recoAddOpen, setRecoAddOpen] = useState(false); // 추천에 종목 더 넣기
-      const [recoAddQuery, setRecoAddQuery] = useState(''); // ★ v0.8.7 종목 더 넣기: 검색
       const [recoAddParts, setRecoAddParts] = useState({}); // ★ v0.8.9 종목 더 넣기: 펼친 부위 칸(직접 고르기와 같음)
       const [recoAddSearch, setRecoAddSearch] = useState(false); // ★ v0.8.9 종목 더 넣기: 목록에 없는 종목 찾기
       const [openItemId, setOpenItemId] = useState(null); // ★ v0.7.3 직접 펼친 종목(없으면 아직 안 끝난 첫 종목)
@@ -4729,12 +4728,15 @@
       // ★ v0.6.9 종목 찾기: 지금 하는 종목만 빼고 보여준다(시작 전에 고른 목록은 고르는 화면에서만 뺀다. 운동 중 뺀 종목이 안 나오던 문제).
       const searchExclude = session.stage === 'pick' ? (session.picked || []) : sessionKeys;
       const removedKeys = session.stage === 'pick' ? [] : [...new Set([...(session.removedItems || []).map(it => it.key), ...(session.skippedToday || [])])].filter(k => !sessionKeys.includes(k) && entryFor(k));
-      const searchFound = searchOpen ? searchExerciseLibrary(library, query, searchExclude)
-        .filter(e => searchPart === 'all' || String(e.targets?.[0] || '').split('.')[0] === searchPart) : [];
-      const searchSections = [
-        { key: 'place', label: `${WORKOUT_PLACE_LABELS[session.location]} 종목`, items: searchFound.filter(e => placeKeys.includes(e.key)) },
-        { key: 'other', label: '그 밖의 종목', items: searchFound.filter(e => !placeKeys.includes(e.key)) },
-      ].filter(x => x.items.length);
+      // ★ v0.9.0 찾기 칸 공통: 뺄 종목만 다르다
+      const searchSectionsFor = (exclude) => {
+        const found = searchExerciseLibrary(library, query, exclude)
+          .filter(e => searchPart === 'all' || String(e.targets?.[0] || '').split('.')[0] === searchPart);
+        return [
+          { key: 'place', label: `${WORKOUT_PLACE_LABELS[session.location]} 종목`, items: found.filter(e => placeKeys.includes(e.key)) },
+          { key: 'other', label: '그 밖의 종목', items: found.filter(e => !placeKeys.includes(e.key)) },
+        ].filter(x => x.items.length);
+      };
       const closeSearch = () => { setSearchOpen(false); setQuery(''); setSearchPart('all'); };
       const nameButton = (key, name) => {
         const entry = entryFor(key);
@@ -4755,14 +4757,16 @@
           </span>
         </div>
       );
-      const searchPanel = (
+      const renderSearchPanel = ({ exclude, onClose, action, showRemoved, note }) => {
+        const searchSections = searchSectionsFor(exclude);
+        return (
         <div className="bg-white rounded-3xl p-4 shadow-sm" data-session-search>
           <div className="flex gap-2 mb-3">
             <input value={query} onChange={e => setQuery(e.target.value)} placeholder="종목 이름 (예: 레그 컬, 케틀)"
               className="flex-1 min-w-0 border border-gray-200 rounded-xl px-3 py-2 text-base" />
-            <button type="button" onClick={closeSearch} className="text-sm font-bold text-gray-500 px-2">닫기</button>
+            <button type="button" onClick={onClose} className="text-sm font-bold text-gray-500 px-2">닫기</button>
           </div>
-          {removedKeys.length > 0 && (
+          {showRemoved && removedKeys.length > 0 && (
             <div className="bg-amber-50 rounded-2xl p-3 mb-3" data-removed-items>
               <p className="text-xs font-bold text-amber-900 mb-1.5">오늘 뺀 종목</p>
               <div className="flex flex-wrap gap-1.5">
@@ -4784,14 +4788,20 @@
               <div key={e.key} className="flex items-center justify-between gap-2 text-sm" data-session-search-result={e.key}>
                 <ExerciseThumb entry={e} library={library} />
                 <span className="min-w-0 flex-1">{nameButton(e.key, e.name)}<span className="text-[11px] text-gray-400 ml-1.5">{shortTargetLabels(e).join('·')} · {library.equipmentLabels?.[e.equipment]}</span></span>
-                <button type="button" onClick={() => addExercise(e.key)} className="shrink-0 text-xs font-bold text-white bg-green-600 px-2.5 py-1.5 rounded-lg">넣기</button>
+                {action(e)}
               </div>
             ))}
             </React.Fragment>)}
           </div>
-          <p className="text-[11px] text-gray-400 mt-2">{WORKOUT_PLACE_LABELS[session.location]} 목록에 없는 종목은 넣으면 목록에도 추가돼요.</p>
+          {note && <p className="text-[11px] text-gray-400 mt-2">{note}</p>}
         </div>
-      );
+        );
+      };
+      const searchPanel = searchOpen ? renderSearchPanel({
+        exclude: searchExclude, onClose: closeSearch, showRemoved: true,
+        action: (e) => <button type="button" onClick={() => addExercise(e.key)} className="shrink-0 text-xs font-bold text-white bg-green-600 px-2.5 py-1.5 rounded-lg">넣기</button>,
+        note: `${WORKOUT_PLACE_LABELS[session.location]} 목록에 없는 종목은 넣으면 목록에도 추가돼요.`,
+      }) : null;
       const undoToast = undo && (
         <div className="fixed left-1/2 -translate-x-1/2 bottom-28 z-50 bg-gray-900 text-white text-sm rounded-xl px-4 py-2.5 flex items-center gap-3 shadow-xl" data-undo-toast>
           <span>{WORKOUT_PLACE_LABELS[undo.place]} 목록에 추가했어요</span>
@@ -5056,7 +5066,6 @@
                       const recoKeys = recoItems.map(r => r.key);
                       const groups = groupExercisesByPart([...new Set([...placeKeys, ...extra])].filter(k => entryFor(k) && !recoKeys.includes(k)), k => entryFor(k));
                       const openOf = (g) => recoAddParts[g.key] ?? g.items.some(k => extra.includes(k));
-                      const found = recoAddSearch && recoAddQuery.trim() ? searchExerciseLibrary(library, recoAddQuery, recoKeys) : [];
                       return (
                         <>
                           {extra.filter(k => entryFor(k)).length > 0 && <p className="text-[11px] font-bold text-green-700 mb-1.5" data-reco-extra-picked>넣은 종목 {extra.filter(k => entryFor(k)).length}개: {extra.filter(k => entryFor(k)).map(k => placeExerciseName(k, byKey)).join(', ')}</p>}
@@ -5075,19 +5084,16 @@
                             {!groups.length && <p className="text-xs text-gray-400">{WORKOUT_PLACE_LABELS[session.location]} 목록에 더 넣을 종목이 없어요. 아래에서 찾아 넣으세요.</p>}
                           </div>
                           {recoAddSearch ? (
-                            <div className="mt-2 border border-gray-100 rounded-2xl p-2" data-reco-add-find>
-                              <div className="flex gap-2 mb-1.5">
-                                <input value={recoAddQuery} onChange={e => setRecoAddQuery(e.target.value)} placeholder="종목 이름 (예: 레그 컬, 풀다운)" data-reco-add-search
-                                  className="flex-1 min-w-0 h-10 rounded-xl border border-gray-200 px-3 text-base" />
-                                <button type="button" onClick={() => { setRecoAddSearch(false); setRecoAddQuery(''); }} className="text-sm font-bold text-gray-500 px-2">닫기</button>
-                              </div>
-                              <div className="space-y-1 max-h-[45vh] overflow-y-auto">
-                                {found.map(e => onRow(e.key))}
-                                {recoAddQuery.trim() && !found.length && <p className="text-xs text-gray-400 py-1">찾는 종목이 없어요</p>}
-                              </div>
+                            <div className="mt-2" data-reco-add-find>
+                              {renderSearchPanel({
+                                exclude: recoKeys,
+                                onClose: () => { setRecoAddSearch(false); setQuery(''); setSearchPart('all'); },
+                                action: (e) => { const on = extra.includes(e.key); return <button type="button" onClick={() => toggleRecoExtra(e.key)} aria-pressed={on} data-reco-extra={e.key}
+                                  className={`shrink-0 text-xs font-bold px-2.5 py-1.5 rounded-lg border ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-green-700 border-green-300'}`}>{on ? '✓ 넣음' : '넣기'}</button>; },
+                              })}
                             </div>
                           ) : (
-                            <button type="button" onClick={() => setRecoAddSearch(true)} data-reco-add-find-open className="w-full mt-2 py-2.5 rounded-xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">+ 목록에 없는 종목 찾기</button>
+                            <button type="button" onClick={() => { setQuery(''); setSearchPart('all'); setRecoAddSearch(true); }} data-reco-add-find-open className="w-full mt-2 py-2.5 rounded-xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">+ 목록에 없는 종목 찾기</button>
                           )}
                         </>
                       );

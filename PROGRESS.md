@@ -6,10 +6,10 @@
 
 | 항목 | 버전 | 비고 |
 |---|---|---|
-| 운영 화면 `index.html` | **v0.8.9** | 2026-12-18 교체(v0.8.8 습관 시간대 여러 개·이번 주 막대 + 종목 더 넣기 직접 고르기 모양, `version.json` 0.8.9). 되돌리기: `index_rollback_pre_v0.8.9.html`(v0.8.7), 되돌리면 `version.json`도 맞출 것 |
+| 운영 화면 `index.html` | **v0.9.0** | 2026-12-18 교체(추천대로 종목 찾기를 직접 고르기와 같게, `version.json` 0.9.0). 되돌리기: `index_rollback_pre_v0.9.0.html`(v0.8.9), 되돌리면 `version.json`도 맞출 것 |
 | 서버 `diet-ai` | **v0.0.34** | 2026-12-14 배포(D: PC, 내려받아 일치 확인). 혼자/나눠 먹음(`shared`, 나눠 먹으면 내 몫 기준). v0.0.33: 먹은 양 ¼·¾, 함께 먹은 사람(`people`). v0.0.32: 이름표를 확인한 사진 평가도 평소 코칭 유지, 숫자+단위 먹은 양(`amount`). v0.0.31: 새 식사 사진 음식 먼저 찾기(`detectFoods`), 확인한 음식·먹은 양으로 평가(`confirmedLabels`). v0.0.30: 사진 음식 이름표 `logs.food_labels`. v0.0.29: 고친 술의 양 유지. 기본 모델 gemini-3.5-flash-lite, 대체 gemini-3.1-flash-lite |
 | 종목 사전 | `exercise_library_v1.json` | 169종목, 장비 13종 |
-| 시험판 | `index_v0.9.0.html` | 추천대로 종목 찾기를 직접 고르기 찾기 칸과 같게(공통 `renderSearchPanel`) |
+| 시험판 | 없음(운영 = v0.9.0) | v0.9.0까지 모두 운영에 반영 |
 | DB 추가 칸 | `logs.exercise_meta`(v2), `profiles.workout_places` | 백업 표 `exercise_meta_backup_v050`(v0.5.0 일괄 처리 전 백업, 122행) |
 | DB (v0.6.0) | `routines.bad_habit`·`min_version`, `routine_checks` 상태 `mini`·`slipped`와 `bad_value`, 표 `habit_weekly_reviews` | `habit_pairs_v0.6.0.sql` 적용 완료(2026-11-26) |
 | DB (v0.7.4) | `logs.alcohol_info`(술의 양 jsonb) | `alcohol_info_v0.7.4.sql` 적용 완료(2026-12-02) |
@@ -101,7 +101,7 @@
 - **v0.8.7(운영 반영, 2026-12-14, 되돌리기 `index_rollback_pre_v0.8.7.html`)·서버 v0.0.34(2026-12-14 배포)**: `+ 종목 더 넣기`에 검색·부위 버튼(사전 전체, 이 장소 종목 먼저), 끝낼 때 종목별 평가에서 뺀 종목 막기(원인은 못 찾음, 세트를 체크한 뒤 그만둔 종목일 가능성), 2명 이상일 때 음식마다 혼자/👥나눠 먹음(이름으로 짐작, 나눠 먹으면 양은 내 몫 기준). `RELEASE_v0.8.7.md`, `RELEASE_diet-ai_v0.0.34.md`
 - **v0.8.8(운영 반영, 2026-12-18, v0.8.9와 함께)**: 새 습관 시간대 여러 개 고르면 시간대마다 한 건씩 만들기(DB 그대로, PM 판단: 써 보고 불편하면 그때 DB에 시간대 목록 추가·같은 이름끼리 합치기), 습관 관리 `이번 주` 점 → 7칸 막대 + `4/5 · 80%`. 주별 달성률 그래프는 나중에. `RELEASE_v0.8.8.md`
 - **v0.8.9(운영 반영, 2026-12-18, 되돌리기 `index_rollback_pre_v0.8.9.html`, v0.8.8 포함)**: 추천대로 `+ 종목 더 넣기`를 직접 고르기와 같은 구조로(부위 접기 칸, ✓·그림·이름 ⓘ·지난 기록 줄 `pickRow` 공통, 아래 `목록에 없는 종목 찾기`). JSX 검사 도구는 `.claude/tools/check-jsx.cjs`(임시 폴더가 자주 지워져서 옮김). `RELEASE_v0.8.9.md`
-- **v0.9.0(시험 중)**: 추천대로 `목록에 없는 종목 찾기`에 부위 버튼·바로 보이는 목록·사진·묶음이 빠져 있던 것(v0.8.9에서 빠뜨림)을 직접 고르기와 같은 찾기 칸 공통 함수로 해결. `RELEASE_v0.9.0.md`
+- **v0.9.0(운영 반영, 2026-12-18, 되돌리기 `index_rollback_pre_v0.9.0.html`)**: 추천대로 `목록에 없는 종목 찾기`에 부위 버튼·바로 보이는 목록·사진·묶음이 빠져 있던 것(v0.8.9에서 빠뜨림)을 직접 고르기와 같은 찾기 칸 공통 함수로 해결. `RELEASE_v0.9.0.md`
 - 운동 AI 한마디는 만들지 않기로(하루 총평으로 충분, 사용자와 의논).
 - 앱 전체 다크모드는 나중(쉬는 시간 화면을 먼저 써 보고).
 - 관련 코드: `function RoutineTab`, 홈 루틴 칩, `fetchRoutineData`, `isRoutineAutoDone`(운동·복용 연결)
