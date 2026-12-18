@@ -400,7 +400,7 @@
     const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.8.7';
+    const APP_VERSION = '0.8.9';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -3624,6 +3624,8 @@
       const [saving, setSaving] = useState(false);
       const [emojiTouched, setEmojiTouched] = useState(Boolean(initial));
       const [minKey, setMinKey] = useState(0); // 예시를 누르면 최소 버전 입력을 새로 그린다
+      // ★ v0.8.8 새 습관은 시간대를 여러 개 고를 수 있다(저장하면 시간대마다 습관 하나씩). 수정은 하나만.
+      const [slots, setSlots] = useState(() => [(initial && initial.time_slot) || emptyRoutineDraft(today).time_slot || 'anytime']);
       const [showMore, setShowMore] = useState(() => Boolean(initial) && (initial.kind === 'count' || initial.schedule_type !== 'daily'
         || Boolean(initial.time_of_day) || Boolean(initial.motto) || Boolean(initial.link_exercise) || Boolean(initial.link_intake)
         || ['late_morning', 'afternoon'].includes(initial.time_slot)));
@@ -3631,8 +3633,19 @@
       const toggleIn = (key, value) => setD(prev => ({ ...prev, [key]: prev[key].includes(value) ? prev[key].filter(x => x !== value) : [...prev[key], value] }));
       const chip = (active) => `text-xs font-bold px-2.5 py-1.5 rounded-lg border ${active ? 'bg-emerald-500 border-emerald-500 text-white' : 'bg-white border-gray-200 text-gray-600'}`;
       const templates = initial ? [] : HABIT_TEMPLATES.filter(t => !existingNames.includes(t.name));
-      const useTemplate = (t) => { set({ name: t.name, bad_habit: t.bad_habit, min_version: t.min_version, time_slot: t.time_slot, emoji: t.emoji }); setEmojiTouched(true); setMinKey(k => k + 1); };
-      const slotKeys = SIMPLE_SLOTS.includes(d.time_slot) ? SIMPLE_SLOTS : [...SIMPLE_SLOTS.slice(0, 4), d.time_slot, 'anytime'];
+      const useTemplate = (t) => { set({ name: t.name, bad_habit: t.bad_habit, min_version: t.min_version, time_slot: t.time_slot, emoji: t.emoji }); setSlots([t.time_slot]); setEmojiTouched(true); setMinKey(k => k + 1); };
+      const chosenSlots = initial ? [d.time_slot] : [...slots].sort((a, b) => routineSlotIndex(a) - routineSlotIndex(b));
+      const isSlot = (k) => chosenSlots.includes(k);
+      const pickSlot = (k) => {
+        if (initial) { set({ time_slot: k }); return; }
+        let next;
+        if (k === 'anytime') next = ['anytime'];
+        else if (slots.includes(k)) next = slots.length > 1 ? slots.filter(x => x !== k) : slots;
+        else next = [...slots.filter(x => x !== 'anytime'), k];
+        setSlots(next); set({ time_slot: [...next].sort((a, b) => routineSlotIndex(a) - routineSlotIndex(b))[0] });
+      };
+      const multiSlots = chosenSlots.length > 1;
+      const slotKeys = ROUTINE_SLOTS.map(s => s.key).filter(k => SIMPLE_SLOTS.includes(k) || isSlot(k));
       const submit = async () => {
         const name = d.name.trim();
         if (!name) return setError('하고 싶은 습관을 적어 주세요.');
@@ -3652,10 +3665,11 @@
           weekdays: d.schedule_type === 'weekly' ? [...d.weekdays].sort() : [],
           month_days: d.schedule_type === 'monthly' ? [...d.month_days].sort((a, b) => a - b) : [],
           interval_days: d.schedule_type === 'interval' ? interval : null,
-          start_date: d.start_date, time_slot: d.time_slot, time_of_day: d.time_of_day || null,
+          start_date: d.start_date, time_slot: chosenSlots[0], time_of_day: multiSlots ? null : (d.time_of_day || null),
           motto: d.motto.trim().slice(0, 100), link_exercise: !!d.link_exercise, link_intake: !!d.link_intake,
           bad_habit: String(d.bad_habit || '').trim().slice(0, 60),
           min_version: String(d.min_version || '').trim().slice(0, 60),
+          ...(multiSlots ? { _slots: chosenSlots } : {}),
         });
         setSaving(false);
         if (ok === false) setError('저장하지 못했어요. 잠시 후 다시 시도해 주세요.');
@@ -3694,8 +3708,9 @@
             <div>
               <p className="text-xs font-bold text-gray-500 mb-1">언제</p>
               <div className="flex flex-wrap gap-1.5">
-                {slotKeys.map(k => <button key={k} type="button" className={chip(d.time_slot === k)} onClick={() => set({ time_slot: k })}>{routineSlotLabel(k)}</button>)}
+                {slotKeys.map(k => <button key={k} type="button" className={chip(isSlot(k))} onClick={() => pickSlot(k)} aria-pressed={isSlot(k)} data-routine-slot={k}>{routineSlotLabel(k)}</button>)}
               </div>
+              {!initial && <p className="text-[11px] text-gray-400 mt-1 break-keep" data-routine-slots-hint>{multiSlots ? `시간대마다 습관이 하나씩 만들어져요(${chosenSlots.length}개). 만든 뒤에는 따로 고치고 지워요.` : '여러 개 고르면 시간대마다 하나씩 만들어져요.'}</p>}
             </div>
             <button type="button" onClick={() => setShowMore(!showMore)} className="text-xs font-bold text-gray-500" data-routine-more>
               ⚙️ 자세히 설정 {showMore ? '▲' : '▼'} <span className="font-normal text-gray-400">(이모지·요일·횟수·다짐·자동 완료)</span>
@@ -3753,12 +3768,12 @@
                 <div>
                   <label className="text-xs font-bold text-gray-500">시간대 (오전·오후 포함)</label>
                   <div className="flex flex-wrap gap-1.5 mt-1">
-                    {ROUTINE_SLOTS.map(s => <button key={s.key} type="button" className={chip(d.time_slot === s.key)} onClick={() => set({ time_slot: s.key })}>{s.label}</button>)}
+                    {ROUTINE_SLOTS.map(s => <button key={s.key} type="button" className={chip(isSlot(s.key))} onClick={() => pickSlot(s.key)}>{s.label}</button>)}
                   </div>
-                  <label className="flex items-center gap-2 mt-2 text-xs text-gray-500">정확한 시간(선택)
+                  {multiSlots ? <p className="mt-2 text-[11px] text-gray-400">시간대를 여러 개 고르면 정확한 시간은 넣지 않아요.</p> : <label className="flex items-center gap-2 mt-2 text-xs text-gray-500">정확한 시간(선택)
                     <input type="time" value={d.time_of_day} onChange={e => set({ time_of_day: e.target.value })} className="bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-sm" />
                     {d.time_of_day && <button type="button" onClick={() => set({ time_of_day: '' })} className="text-[11px] text-gray-400">지우기</button>}
-                  </label>
+                  </label>}
                 </div>
                 <div>
                   <label className="text-xs font-bold text-gray-500">다짐 한 줄 (선택)</label>
@@ -3777,7 +3792,7 @@
             {error && <p className="text-sm text-red-500">{error}</p>}
             <div className="flex gap-2">
               <button type="button" onClick={onCancel} className="flex-1 py-3 rounded-xl bg-gray-100 text-gray-600 font-bold">취소</button>
-              <button type="button" onClick={submit} disabled={saving} className="flex-1 py-3 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-60">{saving ? '저장 중...' : '저장'}</button>
+              <button type="button" onClick={submit} disabled={saving} className="flex-1 py-3 rounded-xl bg-emerald-600 text-white font-bold disabled:opacity-60">{saving ? '저장 중...' : multiSlots ? `습관 ${chosenSlots.length}개 만들기 (${chosenSlots.map(routineSlotLabel).join('·')})` : '저장'}</button>
             </div>
           </div>
         </div>
@@ -3786,6 +3801,8 @@
 
     const ROUTINE_DOT = { done: 'bg-emerald-500', skipped: 'bg-gray-300', slipped: 'bg-amber-400', missed: 'bg-red-200', today: 'bg-white border-2 border-emerald-400', future: 'bg-white border border-gray-300', none: 'bg-gray-100' };
     const ROUTINE_WEEK_LABELS = ['월', '화', '수', '목', '금', '토', '일'];
+    // ★ v0.8.8 이번 주 막대 칸 색(점과 같은 뜻, 하는 날이 아니면 점선)
+    const ROUTINE_BAR = { done: 'bg-emerald-500', skipped: 'bg-gray-300', slipped: 'bg-amber-400', missed: 'bg-red-200', today: 'bg-white border-2 border-emerald-400', future: 'bg-white border border-gray-300', none: 'bg-white border border-dashed border-gray-200' };
 
     // 루틴 상세: 한 달 달력 + 기록
     function RoutineDetail({ routine, today, getCheck, isAutoDone, stats, onEdit, onArchiveToggle, onDelete, onClose }) {
@@ -4538,7 +4555,8 @@
       const [recoMoreOpen, setRecoMoreOpen] = useState(false); // ★ v0.7.3 추천 조건 펼치기
       const [recoAddOpen, setRecoAddOpen] = useState(false); // 추천에 종목 더 넣기
       const [recoAddQuery, setRecoAddQuery] = useState(''); // ★ v0.8.7 종목 더 넣기: 검색
-      const [recoAddPart, setRecoAddPart] = useState(null); // ★ v0.8.7 종목 더 넣기: 펼친 부위(하나)
+      const [recoAddParts, setRecoAddParts] = useState({}); // ★ v0.8.9 종목 더 넣기: 펼친 부위 칸(직접 고르기와 같음)
+      const [recoAddSearch, setRecoAddSearch] = useState(false); // ★ v0.8.9 종목 더 넣기: 목록에 없는 종목 찾기
       const [openItemId, setOpenItemId] = useState(null); // ★ v0.7.3 직접 펼친 종목(없으면 아직 안 끝난 첫 종목)
       const [expandAll, setExpandAll] = useState(false);
       const [reorderMode, setReorderMode] = useState(false); // ★ v0.7.4 순서 바꾸기
@@ -4725,6 +4743,18 @@
             className="font-bold text-green-800 underline decoration-dotted underline-offset-2 text-left">{name} ⓘ</button>
         ) : <span className="font-bold text-gray-800">{name}</span>;
       };
+      // ★ v0.8.9 종목 고르는 한 줄(직접 고르기·추천대로 종목 더 넣기 공통)
+      const pickRow = (key, on, onToggle, attrs) => (
+        <div key={key} className={`flex items-center gap-2 rounded-xl px-2 py-1.5 ${on ? 'bg-green-50' : ''}`} {...attrs}>
+          <button type="button" onClick={onToggle} aria-label={`${placeExerciseName(key, byKey)} ${on ? '빼기' : '고르기'}`}
+            className={`w-6 h-6 shrink-0 rounded-md border-2 flex items-center justify-center text-xs font-bold ${on ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-transparent'}`}>✓</button>
+          <ExerciseThumb entry={entryFor(key)} library={library} />
+          <span className="min-w-0 flex-1 text-sm">
+            {nameButton(key, placeExerciseName(key, byKey))}
+            <span className="block text-[11px] text-gray-400 truncate">{placeKeys.includes(key) ? '' : <span className="text-amber-600 font-bold">목록에 없음 · </span>}{lastLine(key)}</span>
+          </span>
+        </div>
+      );
       const searchPanel = (
         <div className="bg-white rounded-3xl p-4 shadow-sm" data-session-search>
           <div className="flex gap-2 mb-3">
@@ -5021,34 +5051,44 @@
                     <div className="flex items-center justify-between mb-1.5"><p className="text-xs font-bold text-gray-700">{WORKOUT_PLACE_LABELS[session.location]} 종목에서 더 넣기</p>
                       <button type="button" onClick={() => setRecoAddOpen(false)} className="text-xs font-bold text-gray-500 px-2 py-1">닫기</button></div>
                     {(() => {
-                      const chip = (k) => { const on = (reco.extra || []).includes(k); return <button key={k} type="button" onClick={() => toggleRecoExtra(k)} data-reco-extra={k}
-                        className={`text-xs font-bold px-2.5 py-1.5 rounded-lg border ${on ? 'bg-green-600 text-white border-green-600' : 'bg-white text-gray-600 border-gray-200'}`}>{on ? '✓ ' : ''}{placeExerciseName(k, byKey)}</button>; };
-                      const exclude = recoItems.map(r => r.key);
-                      const partOf = (e) => String(e.targets?.[0] || '').split('.')[0];
-                      const found = recoAddQuery.trim() ? searchExerciseLibrary(library, recoAddQuery, exclude)
-                        : recoAddPart ? searchExerciseLibrary(library, '', exclude).filter(e => recoAddPart === 'other' ? !EXERCISE_PARTS.some(p => p.key === partOf(e)) : partOf(e) === recoAddPart) : [];
-                      const sections = [
-                        { key: 'place', label: `${WORKOUT_PLACE_LABELS[session.location]} 종목`, keys: found.filter(e => placeKeys.includes(e.key)).map(e => e.key) },
-                        { key: 'other', label: '그 밖의 종목', keys: found.filter(e => !placeKeys.includes(e.key)).map(e => e.key) },
-                      ].filter(s => s.keys.length);
+                      const extra = reco.extra || [];
+                      const onRow = (k) => pickRow(k, extra.includes(k), () => toggleRecoExtra(k), { 'data-reco-extra': k });
+                      const recoKeys = recoItems.map(r => r.key);
+                      const groups = groupExercisesByPart([...new Set([...placeKeys, ...extra])].filter(k => entryFor(k) && !recoKeys.includes(k)), k => entryFor(k));
+                      const openOf = (g) => recoAddParts[g.key] ?? g.items.some(k => extra.includes(k));
+                      const found = recoAddSearch && recoAddQuery.trim() ? searchExerciseLibrary(library, recoAddQuery, recoKeys) : [];
                       return (
                         <>
-                          {(reco.extra || []).length > 0 && <div className="flex flex-wrap gap-1 mb-2" data-reco-extra-picked>{(reco.extra || []).filter(k => entryFor(k)).map(chip)}</div>}
-                          <input value={recoAddQuery} onChange={e => setRecoAddQuery(e.target.value)} placeholder="종목 이름 (예: 레그 컬, 풀다운)" data-reco-add-search
-                            className="w-full h-10 rounded-xl border border-gray-200 px-3 text-sm" />
-                          {!recoAddQuery.trim() && (
-                            <div className="flex flex-wrap gap-1 mt-2" data-reco-add-parts>
-                              {[...EXERCISE_PARTS.map(p => [p.key, p.label]), ['other', '기타']].map(([k, label]) => <button key={k} type="button" onClick={() => setRecoAddPart(recoAddPart === k ? null : k)} aria-pressed={recoAddPart === k} data-reco-add-part={k}
-                                className={`text-xs font-bold px-3 py-1.5 rounded-lg border ${recoAddPart === k ? 'bg-gray-800 text-white border-gray-800' : 'bg-gray-50 text-gray-600 border-gray-200'}`}>{label}</button>)}
+                          {extra.filter(k => entryFor(k)).length > 0 && <p className="text-[11px] font-bold text-green-700 mb-1.5" data-reco-extra-picked>넣은 종목 {extra.filter(k => entryFor(k)).length}개: {extra.filter(k => entryFor(k)).map(k => placeExerciseName(k, byKey)).join(', ')}</p>}
+                          <div className="space-y-2" data-reco-add-groups>
+                            {groups.map(g => (
+                              <div key={g.key} data-reco-add-group={g.key} className="border border-gray-100 rounded-2xl overflow-hidden">
+                                <button type="button" onClick={() => setRecoAddParts(o => ({ ...o, [g.key]: !openOf(g) }))} aria-expanded={openOf(g)} data-reco-add-group-toggle={g.key}
+                                  className="w-full flex items-center justify-between gap-2 px-3 py-3 bg-gray-50 text-left">
+                                  <span className="text-sm font-bold text-gray-700">{g.label} <span className="text-xs font-normal text-gray-500">{g.items.length}종목</span>
+                                    {g.items.filter(k => extra.includes(k)).length > 0 && <span className="ml-1.5 text-xs font-bold text-green-700">· {g.items.filter(k => extra.includes(k)).length}개 고름</span>}</span>
+                                  <span className="text-xs text-gray-400" aria-hidden="true">{openOf(g) ? '▲' : '▼'}</span>
+                                </button>
+                                {openOf(g) && <div className="space-y-1 p-1.5">{g.items.map(onRow)}</div>}
+                              </div>
+                            ))}
+                            {!groups.length && <p className="text-xs text-gray-400">{WORKOUT_PLACE_LABELS[session.location]} 목록에 더 넣을 종목이 없어요. 아래에서 찾아 넣으세요.</p>}
+                          </div>
+                          {recoAddSearch ? (
+                            <div className="mt-2 border border-gray-100 rounded-2xl p-2" data-reco-add-find>
+                              <div className="flex gap-2 mb-1.5">
+                                <input value={recoAddQuery} onChange={e => setRecoAddQuery(e.target.value)} placeholder="종목 이름 (예: 레그 컬, 풀다운)" data-reco-add-search
+                                  className="flex-1 min-w-0 h-10 rounded-xl border border-gray-200 px-3 text-base" />
+                                <button type="button" onClick={() => { setRecoAddSearch(false); setRecoAddQuery(''); }} className="text-sm font-bold text-gray-500 px-2">닫기</button>
+                              </div>
+                              <div className="space-y-1 max-h-[45vh] overflow-y-auto">
+                                {found.map(e => onRow(e.key))}
+                                {recoAddQuery.trim() && !found.length && <p className="text-xs text-gray-400 py-1">찾는 종목이 없어요</p>}
+                              </div>
                             </div>
+                          ) : (
+                            <button type="button" onClick={() => setRecoAddSearch(true)} data-reco-add-find-open className="w-full mt-2 py-2.5 rounded-xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">+ 목록에 없는 종목 찾기</button>
                           )}
-                          {sections.map(s => (
-                            <div key={s.key} className="mt-2">
-                              <p className="text-[11px] font-bold text-gray-400">{s.label}</p>
-                              <div className="flex flex-wrap gap-1 mt-0.5">{s.keys.map(chip)}</div>
-                            </div>
-                          ))}
-                          {(recoAddQuery.trim() || recoAddPart) && !sections.length && <p className="text-xs text-gray-400 mt-2">찾는 종목이 없어요</p>}
                         </>
                       );
                     })()}
@@ -5183,17 +5223,7 @@
                   {partOpen(g) && <div className="space-y-1 p-1.5">
                     {g.items.map(key => {
                       const on = picked.includes(key);
-                      return (
-                        <div key={key} className={`flex items-center gap-2 rounded-xl px-2 py-1.5 ${on ? 'bg-green-50' : ''}`} data-pick-row={key}>
-                          <button type="button" onClick={() => { setOpenParts(o => ({ ...o, [g.key]: true })); toggle(key); }} aria-label={`${placeExerciseName(key, byKey)} ${on ? '빼기' : '고르기'}`}
-                            className={`w-6 h-6 shrink-0 rounded-md border-2 flex items-center justify-center text-xs font-bold ${on ? 'bg-green-600 border-green-600 text-white' : 'border-gray-300 text-transparent'}`}>✓</button>
-                          <ExerciseThumb entry={entryFor(key)} library={library} />
-                          <span className="min-w-0 flex-1 text-sm">
-                            {nameButton(key, placeExerciseName(key, byKey))}
-                            <span className="block text-[11px] text-gray-400 truncate">{placeKeys.includes(key) ? '' : <span className="text-amber-600 font-bold">목록에 없음 · </span>}{lastLine(key)}</span>
-                          </span>
-                        </div>
-                      );
+                      return pickRow(key, on, () => { setOpenParts(o => ({ ...o, [g.key]: true })); toggle(key); }, { 'data-pick-row': key });
                     })}
                   </div>}
                 </div>
@@ -6306,16 +6336,18 @@
                     ? <PairTitle routine={r} balance={pairBalance(r, getCheck, isAutoDone, today)} base={14} />
                     : <span className="block text-sm font-bold text-gray-800 break-keep">{r.emoji} {r.name}</span>}
                   <span className="block text-[11px] text-gray-400">{describeRoutineSchedule(r)} · {routineSlotLabel(r.time_slot)}{r.time_of_day ? ' ' + String(r.time_of_day).slice(0, 5) : ''}</span>
-                  <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 mt-1.5" data-routine-week>
-                    <span className="text-[10px] text-gray-400">이번 주</span>
-                    {st.week.map((x, i) => (
-                      <span key={x.date} className="flex flex-col items-center gap-0.5">
-                        <span className={`w-2.5 h-2.5 rounded-full ${ROUTINE_DOT[x.state]}`}></span>
-                        <span className="text-[9px] leading-none text-gray-400">{ROUTINE_WEEK_LABELS[i]}</span>
-                      </span>
-                    ))}
-                    <span className="text-[11px] font-bold text-gray-600 ml-1">
-                      {st.weekDue ? `${st.weekDone}/${st.weekDue}` : st.nextDue ? `이번 주 없음 · 다음 ${Number(st.nextDue.slice(5, 7))}/${Number(st.nextDue.slice(8))}` : '이번 주 없음'}
+                  <span className="flex items-end gap-2 mt-1.5" data-routine-week>
+                    <span className="flex-1 min-w-0 flex gap-0.5" data-routine-week-bar>
+                      {st.week.map((x, i) => (
+                        <span key={x.date} className="flex-1 flex flex-col items-center gap-0.5">
+                          <span className={`w-full h-3 ${i === 0 ? 'rounded-l-md' : ''} ${i === 6 ? 'rounded-r-md' : ''} ${ROUTINE_BAR[x.state] || ROUTINE_BAR.none} ${x.date === today ? 'ring-2 ring-gray-700 ring-offset-1' : ''}`}></span>
+                          <span className={`text-[9px] leading-none ${x.date === today ? 'font-bold text-gray-700' : 'text-gray-400'}`}>{ROUTINE_WEEK_LABELS[i]}</span>
+                        </span>
+                      ))}
+                    </span>
+                    <span className="shrink-0 text-right leading-tight pb-0.5">
+                      {st.weekDue ? <><span className="block text-sm font-bold text-gray-800">{st.weekDone}/{st.weekDue}</span><span className="block text-[10px] font-bold text-emerald-700">{Math.round(st.weekDone / st.weekDue * 100)}%</span></>
+                        : <span className="block text-[10px] text-gray-400">{st.nextDue ? `이번 주 없음 · 다음 ${Number(st.nextDue.slice(5, 7))}/${Number(st.nextDue.slice(8))}` : '이번 주 없음'}</span>}
                     </span>
                   </span>
                   <span className="flex items-center gap-2 mt-1">
@@ -7457,7 +7489,8 @@
         }
       };
 
-      const saveRoutine = async (existing, data) => {
+      const saveRoutine = async (existing, input) => {
+        const { _slots, ...data } = input || {};
         if (existing) {
           const { data: row, error } = await sb.from('routines').update({ ...data, updated_at: new Date().toISOString() }).eq('id', existing.id).select().single();
           if (error) { showNotice(ROUTINE_SAVE_FAILED); return false; }
@@ -7465,6 +7498,14 @@
           return true;
         }
         const sortOrder = routines.reduce((m, r) => Math.max(m, r.sort_order || 0), 0) + 10;
+        if (Array.isArray(_slots) && _slots.length > 1) {
+          const rowsIn = _slots.slice(0, 8).map((slot, i) => ({ ...data, time_slot: slot, time_of_day: null, user_id: session.user.id, sort_order: sortOrder + i * 10 }));
+          const { data: rows, error } = await sb.from('routines').insert(rowsIn).select();
+          if (error || !Array.isArray(rows)) { showNotice(ROUTINE_SAVE_FAILED); return false; }
+          setRoutines(p => [...p, ...rows]);
+          showNotice(`"${data.name}" 습관을 ${rows.length}개(${_slots.map(routineSlotLabel).join('·')}) 추가했어요.`);
+          return true;
+        }
         const { data: row, error } = await sb.from('routines').insert({ ...data, user_id: session.user.id, sort_order: sortOrder }).select().single();
         if (error) { showNotice(ROUTINE_SAVE_FAILED); return false; }
         setRoutines(p => [...p, row]);

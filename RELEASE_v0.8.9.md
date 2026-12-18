@@ -17,6 +17,10 @@ v0.8.8(시험 중)을 바탕으로 합니다. DB·서버 변경은 없습니다.
 - JSX 문법 검사 통과(검사 도구는 이제 `.claude/tools/check-jsx.cjs`, git 제외)
 - 화면 확인은 사용자가 합니다.
 
+## 운영 반영
+
+- 2026-12-18 운영 `index.html`을 v0.8.9로 교체(v0.8.8 함께), `version.json` 0.8.9. 교체 전 운영(v0.8.7)은 `index_rollback_pre_v0.8.9.html`.
+
 ## 되돌리기
 
 - 시험판이라 운영에는 영향이 없습니다. 운영에 올린 뒤라면 `index_rollback_pre_v0.8.9.html`과 `version.json`을 되돌립니다.
