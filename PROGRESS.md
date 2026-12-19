@@ -6,10 +6,10 @@
 
 | 항목 | 버전 | 비고 |
 |---|---|---|
-| 운영 화면 `index.html` | **v0.9.0** | 2026-12-18 교체(추천대로 종목 찾기를 직접 고르기와 같게, `version.json` 0.9.0). 되돌리기: `index_rollback_pre_v0.9.0.html`(v0.8.9), 되돌리면 `version.json`도 맞출 것 |
+| 운영 화면 `index.html` | **v0.9.5** | 2026-12-19 교체(현황판 정리 v0.9.1~v0.9.5 함께, `version.json` 0.9.5). 되돌리기: `index_rollback_pre_v0.9.5.html`(v0.9.0), 되돌리면 `version.json`도 맞출 것 |
 | 서버 `diet-ai` | **v0.0.34** | 2026-12-14 배포(D: PC, 내려받아 일치 확인). 혼자/나눠 먹음(`shared`, 나눠 먹으면 내 몫 기준). v0.0.33: 먹은 양 ¼·¾, 함께 먹은 사람(`people`). v0.0.32: 이름표를 확인한 사진 평가도 평소 코칭 유지, 숫자+단위 먹은 양(`amount`). v0.0.31: 새 식사 사진 음식 먼저 찾기(`detectFoods`), 확인한 음식·먹은 양으로 평가(`confirmedLabels`). v0.0.30: 사진 음식 이름표 `logs.food_labels`. v0.0.29: 고친 술의 양 유지. 기본 모델 gemini-3.5-flash-lite, 대체 gemini-3.1-flash-lite |
 | 종목 사전 | `exercise_library_v1.json` | 169종목, 장비 13종 |
-| 시험판 | **v0.9.4** (`index_v0.9.4.html`, v0.9.1~v0.9.3 포함) | 현황판 정리(혈압·혈당 표, 7일 줄표, 부위별 운동 균형 → 운동 탭). 확인 필요 |
+| 시험판 | 없음(운영 = v0.9.5) | v0.9.5까지 모두 운영에 반영 |
 | DB 추가 칸 | `logs.exercise_meta`(v2), `profiles.workout_places` | 백업 표 `exercise_meta_backup_v050`(v0.5.0 일괄 처리 전 백업, 122행) |
 | DB (v0.6.0) | `routines.bad_habit`·`min_version`, `routine_checks` 상태 `mini`·`slipped`와 `bad_value`, 표 `habit_weekly_reviews` | `habit_pairs_v0.6.0.sql` 적용 완료(2026-11-26) |
 | DB (v0.7.4) | `logs.alcohol_info`(술의 양 jsonb) | `alcohol_info_v0.7.4.sql` 적용 완료(2026-12-02) |
@@ -20,7 +20,7 @@
 
 ## 새 대화 시작 메모 (2026-12-19, 대화 비우기 전 정리)
 
-- **이어서 할 일**: v0.9.4 시험판(현황판 정리, v0.9.1~v0.9.3 포함) 휴대폰 확인 → 운영 반영.
+- **이어서 할 일**: v0.9.5 운영 화면 휴대폰 확인(현황판 표·줄표·캘린더, 운동 탭 부위별 운동 균형).
 - **작업 순서(굳어진 방식)**: 운영 `index.html`을 복사해 `index_vX.Y.Z.html` 시험판 → 스크래치 패치 스크립트(CRLF 맞춤, 정확히 1곳 바꾸기)로 수정 → `node .claude/tools/check-jsx.cjs index_vX.Y.Z.html`(JSX 검사, gitignore, babel 설치됨) → 새 검사 `tests/기능-vX.Y.Z.cjs` 1개만 `| tail -5` → `RELEASE_vX.Y.Z.md`·이 파일 기록 → "커밋하고 push" → "운영까지 배포해주세요"면 운영을 `index_rollback_pre_vX.Y.Z.html`로 백업, 시험판을 `index.html`로, `version.json` 올림, `node tests/new-version-v0.8.3.cjs index.html` 확인 후 커밋·push.
 - **코드 위치(grep용 이름)**
   - 운동 화면: `function WorkoutSession`. 종목 한 줄 `pickRow`, 공통 찾기 칸 `renderSearchPanel({ exclude, onClose, action, showRemoved, note })`·`searchSectionsFor`, 추천대로 더 넣기 `recoAddParts`·`recoAddSearch`·`toggleRecoExtra`, 평가 카드 빠진 종목 거르기 `gone`.
@@ -118,6 +118,7 @@
 - **v0.9.2(시험 중, 2026-12-19)**: 월간 캘린더 운동한 날 연한 초록 칸(💪 뺌), 🍺 16px, 칸 테두리·오늘 파란 테두리. 앞으로 시험판은 고칠 때마다 새 번호로(같은 파일 덮어쓰기 금지, 캐시 문제). `RELEASE_v0.9.2.md`
 - **v0.9.3(시험 중, 2026-12-19)**: 월간 캘린더 🍺 이모지 대신 칸 가운데 주황 알약 병수(`1.5병`). 이모지 캘린더는 이상해 보여 사용자가 처음 제안(색 칸+병수)으로 결정. `RELEASE_v0.9.3.md`
 - **v0.9.4(시험 중, 2026-12-19)**: 월간 혈압·혈당 표에서 펼친 주 줄 진한 하늘색, 안쪽 날짜 줄 연한 하늘색·왼쪽 파란 선·작은 숫자·마지막 줄 아래 진한 선. ▼ 파랑이 약해 보이면 바탕을 회청색으로. `RELEASE_v0.9.4.md`
+- **v0.9.5(운영 반영, 2026-12-19, v0.9.1~v0.9.4 함께, 되돌리기 `index_rollback_pre_v0.9.5.html`)**: 월간 캘린더 병수 글자 10px. `RELEASE_v0.9.5.md`
 - 운동 AI 한마디는 만들지 않기로(하루 총평으로 충분, 사용자와 의논).
 - 앱 전체 다크모드는 나중(쉬는 시간 화면을 먼저 써 보고).
 - 관련 코드: `function RoutineTab`, 홈 루틴 칩, `fetchRoutineData`, `isRoutineAutoDone`(운동·복용 연결)

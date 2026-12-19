@@ -400,7 +400,7 @@
     const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.9.0';
+    const APP_VERSION = '0.9.5';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -1841,6 +1841,112 @@
 
       return Object.keys(latest).length ? { ...latest, dates } : null;
     }
+
+    // ★ v0.9.1 현황 혈압·혈당 표: 날마다 평균 → 앞 측정 대비 차이, 기간·지난 기간 평균, 월간은 주(월요일 시작)별 묶음.
+    const BIO_TABLE_FIELDS = ['bp_sys', 'bp_dia', 'pulse', 'sugar'];
+    const BIO_DELTA_MIN = 4; // 이만큼 이상 변해야 빨강(오름)·파랑(내림), 작으면 회색. 맥박은 늘 회색.
+    // 공단 기준(건강검진 표와 같음): 주의 warn, 높음 high
+    const bioRangeLevel = (field, value) => {
+      if (value == null) return null;
+      if (field === 'bp_sys') return value >= 140 ? 'high' : value >= 120 ? 'warn' : null;
+      if (field === 'bp_dia') return value >= 90 ? 'high' : value >= 80 ? 'warn' : null;
+      if (field === 'sugar') return value >= 126 ? 'high' : value >= 100 ? 'warn' : null;
+      return null;
+    };
+    const bioDeltaTone = (field, delta) => {
+      if (delta == null || field === 'pulse' || Math.abs(delta) < BIO_DELTA_MIN) return 'flat';
+      return delta > 0 ? 'up' : 'down';
+    };
+    const bioNum = (v) => { const n = Number(v); return v !== null && v !== undefined && v !== '' && Number.isFinite(n) && n > 0 ? n : null; };
+    const bioRowsFromLogs = (rows) => (rows || []).map(row => {
+      let raw = row.raw_input ?? row.rawInput ?? {};
+      if (typeof raw === 'string') { try { raw = JSON.parse(raw); } catch (e) { raw = {}; } }
+      return { date: row.log_date ?? row.date, bio: raw?.biometrics || {} };
+    }).filter(r => r.date);
+    // 날짜별 평균(혈압은 수축기·이완기가 둘 다 있을 때만), 오래된 순
+    const bioDailyValues = (rows) => {
+      const byDate = {};
+      rows.forEach(({ date, bio }) => {
+        const day = byDate[date] || (byDate[date] = { date, sums: {}, counts: {} });
+        const add = (f, v) => { if (v != null) { day.sums[f] = (day.sums[f] || 0) + v; day.counts[f] = (day.counts[f] || 0) + 1; } };
+        const sys = bioNum(bio.bp_sys), dia = bioNum(bio.bp_dia);
+        if (sys != null && dia != null) { add('bp_sys', sys); add('bp_dia', dia); }
+        add('pulse', bioNum(bio.pulse)); add('sugar', bioNum(bio.sugar));
+        add('weight', bioNum(bio.weight)); add('sleep_hours', bioNum(bio.sleep_hours));
+      });
+      return Object.values(byDate).map(d => {
+        const v = { date: d.date };
+        Object.keys(d.sums).forEach(f => { v[f] = d.sums[f] / d.counts[f]; });
+        return v;
+      }).sort((a, b) => a.date.localeCompare(b.date));
+    };
+    const bioRound = (field, v) => v == null ? null : (['weight', 'sleep_hours'].includes(field) ? Math.round(v * 10) / 10 : Math.round(v));
+    const bioAverage = (days, field) => {
+      const list = days.map(d => d[field]).filter(v => v != null);
+      return list.length ? bioRound(field, list.reduce((s, v) => s + v, 0) / list.length) : null;
+    };
+    const bioHasTableValue = (d) => BIO_TABLE_FIELDS.some(f => d[f] != null);
+    const roundBioLine = (d) => { const o = { ...d }; BIO_TABLE_FIELDS.forEach(f => { o[f] = bioRound(f, d[f]); }); return o; };
+    const bioLastValues = (lines) => {
+      const last = {};
+      lines.forEach(line => BIO_TABLE_FIELDS.forEach(f => { if (line[f] != null) last[f] = line[f]; }));
+      return last;
+    };
+    // 오래된 순으로 받아 앞 측정 대비 차이를 붙이고 최신 순으로 돌려준다. prevLast: 지난 기간의 마지막 값
+    const withBioDeltas = (lines, prevLast = {}) => {
+      const last = { ...prevLast };
+      return lines.map(line => {
+        const out = { ...line, delta: {} };
+        BIO_TABLE_FIELDS.forEach(f => {
+          if (line[f] == null) return;
+          if (last[f] != null) out.delta[f] = line[f] - last[f];
+          last[f] = line[f];
+        });
+        return out;
+      }).reverse();
+    };
+    // 월간: 월요일 시작 주로 묶는다. 주 번호와 날짜 범위는 그 달 안에서.
+    const bioWeekLines = (days, range) => {
+      const groups = [];
+      days.forEach(d => {
+        const key = getWeekRange(d.date).start;
+        let g = groups.find(x => x.key === key);
+        if (!g) { g = { key, days: [] }; groups.push(g); }
+        g.days.push(d);
+      });
+      const firstWeek = range ? parseDate(getWeekRange(range.start).start) : null;
+      return groups.map(g => {
+        const wr = getWeekRange(g.key);
+        const line = { date: g.key, count: g.days.length };
+        if (range) {
+          line.weekNo = Math.round((parseDate(g.key) - firstWeek) / 604800000) + 1;
+          line.from = wr.start < range.start ? range.start : wr.start;
+          line.to = wr.end > range.end ? range.end : wr.end;
+        }
+        BIO_TABLE_FIELDS.forEach(f => { line[f] = bioAverage(g.days, f); });
+        return line;
+      });
+    };
+    const buildBioTable = (curRows, prevRows, mode, range) => {
+      const cur = bioDailyValues(bioRowsFromLogs(curRows)).filter(d => d.date >= range.start && d.date <= range.end);
+      const prev = bioDailyValues(bioRowsFromLogs(prevRows)).filter(d => d.date < range.start);
+      const curTable = cur.filter(bioHasTableValue).map(roundBioLine);
+      const prevTable = prev.filter(bioHasTableValue).map(roundBioLine);
+      const daily = withBioDeltas(curTable, bioLastValues(prevTable));
+      let lines = daily;
+      if (mode === 'month') {
+        lines = withBioDeltas(bioWeekLines(curTable, range), bioLastValues(bioWeekLines(prevTable, null)));
+        lines.forEach(w => { w.days = daily.filter(d => d.date >= w.from && d.date <= w.to); });
+      }
+      const avg = {}, prevAvg = {};
+      BIO_TABLE_FIELDS.forEach(f => { avg[f] = bioAverage(curTable, f); prevAvg[f] = bioAverage(prevTable, f); });
+      const extra = {};
+      ['weight', 'sleep_hours'].forEach(f => {
+        const count = cur.filter(d => d[f] != null).length;
+        if (count) extra[f] = { avg: bioAverage(cur, f), prevAvg: bioAverage(prev, f), count };
+      });
+      return { lines, avg, prevAvg, count: curTable.length, extra, hasTable: curTable.length > 0, hasAny: curTable.length > 0 || Object.keys(extra).length > 0 };
+    };
 
     // ★ v0.4.4 건강식품 궁합: AI에 맡기지 않고, 교과서에 나오는 몇 가지만 정해 둔다. 목록에 없는 조합은 아무 말도 하지 않는다.
     const SUPPLEMENT_NUTRIENTS = {
@@ -6630,6 +6736,8 @@
 
       // ★ v0.3.6 현황 화면의 부위별 운동 균형 카드
       const [exerciseBalance, setExerciseBalance] = useState(null);
+      const [prevBioRows, setPrevBioRows] = useState([]); // ★ v0.9.1 지난 기간 생체기록(표의 지난주·지난달 평균, 첫 줄 차이)
+      const [openBioWeek, setOpenBioWeek] = useState(null); // ★ v0.9.1 월간 표에서 펼친 주
       const [unclassifiedExerciseCount, setUnclassifiedExerciseCount] = useState(0);
       const [isClassifyingExercises, setIsClassifyingExercises] = useState(false);
       const [unreadExerciseDetailCount, setUnreadExerciseDetailCount] = useState(0); // ★ v0.5.0 세트 숫자를 아직 읽지 않은 예전 운동 기록
@@ -6831,17 +6939,28 @@
         if (!session) return;
         if (activeTab === 'home') {
           fetchLogs(currentDate);
-        } else if (activeTab !== 'routine' && activeTab !== 'workout') {
+        } else if (activeTab === 'workout') {
+          fetchExerciseBalance(); // ★ v0.9.1 부위별 운동 균형은 운동 탭에서(오늘 기준)
+        } else if (activeTab !== 'routine') {
           const range = statsMode === 'week' ? getWeekRange(currentDate) : getMonthRange(currentDate);
           setActiveRange(range);
           fetchPeriodLogs(range.start, range.end);
           fetchPeriodGoal(range, statsMode, activeTab === 'status');
-          if (activeTab === 'status') fetchExerciseBalance(range.end);
+          if (activeTab === 'status') { setPrevBioRows([]); setOpenBioWeek(null); fetchPrevBio(range, statsMode); }
         }
       }, [currentDate, activeTab, session, statsMode]);
 
       // ★ 운동 부위 균형: 선택한 기간의 마지막 날(오늘 이후면 오늘)을 기준으로 계산한다.
       // 세부 부위는 전체 기록을 보므로 기준일까지의 운동 기록을 모두 불러온다.
+      // ★ v0.9.1 바로 앞 기간(지난주·지난달)의 생체기록: 표의 지난 기간 평균과 첫 줄 차이에 쓴다.
+      const fetchPrevBio = async (range, mode) => {
+        const before = parseDate(range.start); before.setDate(before.getDate() - 1);
+        const prev = mode === 'month' ? getMonthRange(formatDate(before)) : getWeekRange(formatDate(before));
+        const { data, error } = await withAuthRetry(() => sb.from('logs').select('log_date, raw_input')
+          .eq('category', '생체기록').gte('log_date', prev.start).lte('log_date', prev.end));
+        setPrevBioRows(error ? [] : (data || []));
+      };
+
       const fetchExerciseBalance = async (rangeEnd) => {
         const today = formatDate(new Date());
         const referenceDate = rangeEnd && rangeEnd < today ? rangeEnd : today;
@@ -6873,7 +6992,7 @@
             setUnreadExerciseDetailCount(res.remaining || 0);
             if (!res.remaining || !res.processed) break;
           }
-          await fetchExerciseBalance(activeRange.end);
+          await fetchExerciseBalance();
         } catch (err) {
           handleAiFailure(err, handleReadExerciseDetails);
         } finally {
@@ -6891,7 +7010,7 @@
             setUnclassifiedExerciseCount(res.remaining || 0);
             if (!res.remaining || !res.processed) break;
           }
-          await fetchExerciseBalance(activeRange.end);
+          await fetchExerciseBalance();
         } catch (err) {
           handleAiFailure(err, handleClassifyExercises);
         } finally {
@@ -8523,6 +8642,118 @@
       const sugarScale = makeAdaptiveScale(sugarValues, [100, 126, activePeriodGoal?.sugar_target].filter(Boolean), 40);
       const weightScale = makeAdaptiveScale(weightValues, [activePeriodGoal?.weight_target].filter(Boolean), 4);
       const sleepScale = makeAdaptiveScale(sleepValues, [7], 4);
+
+      // ★ v0.9.1 현황 혈압·혈당 표(글자만 색: 값은 범위, 차이는 오름 빨강·내림 파랑·작은 변화 회색)
+      const bioTable = activeTab === 'status' && activeRange.start
+        ? buildBioTable(periodLogs.filter(l => l.category === '생체기록'), prevBioRows, statsMode, activeRange) : null;
+      const BIO_LEVEL_CLASS = { warn: 'text-amber-600', high: 'text-red-600' };
+      const BIO_TONE_CLASS = { up: 'text-red-500', down: 'text-blue-500', flat: 'text-gray-400' };
+      const WEEKDAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+      const weekdayClass = (day) => day === 6 ? 'text-blue-500' : day === 0 ? 'text-red-500' : 'text-gray-400';
+      const shortMd = (dateStr) => { const d = parseDate(dateStr); return `${d.getMonth() + 1}/${d.getDate()}`; };
+      // ★ v0.9.4 sub: 펼친 주 안의 날짜 줄(숫자 한 단계 작게, 줄 낮게)
+      const renderBioCells = (line, sub = false) => BIO_TABLE_FIELDS.map(field => {
+        const value = line[field];
+        const delta = line.delta?.[field];
+        return (
+          <td key={field} className={`text-center px-0.5 align-middle ${sub ? 'py-1.5' : 'py-2'}`}>
+            {value == null ? <div className={`leading-tight text-gray-300 ${sub ? 'text-sm' : 'text-base'}`}>–</div> : (
+              <div className={`${sub ? 'text-sm' : 'text-[17px]'} leading-tight tabular-nums ${field === 'pulse' ? 'font-medium text-gray-600' : `font-bold ${BIO_LEVEL_CLASS[bioRangeLevel(field, value)] || 'text-gray-900'}`}`}>{value}</div>
+            )}
+            <div className={`h-3.5 text-[11px] leading-tight tabular-nums ${BIO_TONE_CLASS[bioDeltaTone(field, delta)]}`} data-bio-delta={bioDeltaTone(field, delta)}>
+              {value != null && delta != null ? (delta === 0 ? '0' : `${delta > 0 ? '▲' : '▼'}${Math.abs(delta)}`) : ''}
+            </div>
+          </td>
+        );
+      });
+      // ★ v0.9.4 펼친 주 안의 날짜 줄: 연한 하늘색 바탕, 왼쪽 파란 세로선, 마지막 줄 아래 진한 선
+      const renderBioDayRow = (line, sub = false, last = false) => {
+        const d = parseDate(line.date);
+        return (
+          <tr key={`bio-${line.date}`} className={sub ? `bg-sky-50 border-t border-sky-200 ${last ? 'border-b-2 border-b-sky-300' : ''}` : 'border-t border-gray-100'} {...(sub ? { 'data-bio-sub': true } : {})}>
+            <td className={`text-center align-middle ${sub ? 'py-1.5 shadow-[inset_3px_0_0_#0ea5e9]' : 'py-2'}`}>
+              <div className={`leading-tight tabular-nums ${sub ? 'text-xs font-medium text-gray-600' : 'text-[13px] font-bold text-gray-800'}`}>{d.getMonth() + 1}/{d.getDate()}</div>
+              <div className={`text-[11px] leading-tight font-bold ${weekdayClass(d.getDay())}`}>{WEEKDAY_NAMES[d.getDay()]}</div>
+            </td>
+            {renderBioCells(line, sub)}
+          </tr>
+        );
+      };
+      const extraLine = (icon, label, f, unit) => {
+        const e = bioTable?.extra?.[f];
+        if (!e) return null;
+        const diff = e.prevAvg != null ? Math.round((e.avg - e.prevAvg) * 10) / 10 : null;
+        return (
+          <p className="text-[13px] text-gray-500 leading-relaxed" data-bio-extra={f}>
+            {icon} {label} 평균 <b className="font-bold text-gray-800">{e.avg}{unit}</b>
+            {diff != null ? ` · ${statsMode === 'month' ? '지난달' : '지난주'}보다 ${diff > 0 ? '+' : diff < 0 ? '−' : '±'}${Math.abs(diff)}` : ''} ({e.count}회)
+          </p>
+        );
+      };
+      const renderBioTable = () => {
+        if (!bioTable) return null;
+        const prevLabel = statsMode === 'month' ? '지난달' : '지난주';
+        return (
+          <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100" data-bio-table>
+            <div className="flex items-baseline justify-between gap-2 mb-2">
+              <h3 className="font-bold text-gray-800">🩺 혈압 · 혈당</h3>
+              <span className="text-xs text-gray-400 whitespace-nowrap">{shortMd(activeRange.start)} ~ {shortMd(activeRange.end)}{bioTable.count ? ` · ${bioTable.count}회` : ''}</span>
+            </div>
+            {!bioTable.hasTable ? (
+              <p className="text-sm text-gray-400 py-2">이 기간 혈압·혈당 기록이 없어요.</p>
+            ) : (
+              <>
+                <table className="w-full table-fixed border-collapse">
+                  <colgroup><col style={{ width: '19%' }} /><col /><col /><col /><col /></colgroup>
+                  <thead>
+                    <tr className="text-[11px] font-medium text-gray-400">
+                      <th className="pb-1.5 font-medium"></th><th className="pb-1.5 font-medium">수축기</th><th className="pb-1.5 font-medium">이완기</th><th className="pb-1.5 font-medium">맥박</th><th className="pb-1.5 font-medium">공복 혈당</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {statsMode === 'month' ? bioTable.lines.map(w => (
+                      <React.Fragment key={`bio-week-${w.date}`}>
+                        <tr className={`cursor-pointer ${openBioWeek === w.date ? 'bg-sky-200 border-t border-sky-300' : 'border-t border-gray-100 active:bg-gray-50'}`} onClick={() => setOpenBioWeek(openBioWeek === w.date ? null : w.date)} data-bio-week>
+                          <td className="text-center py-2 align-middle">
+                            <div className={`text-[13px] font-bold leading-tight ${openBioWeek === w.date ? 'text-sky-900' : 'text-gray-800'}`}>{w.weekNo}주 <span className={`text-[10px] ${openBioWeek === w.date ? 'text-sky-800' : 'text-gray-400'}`}>{openBioWeek === w.date ? '▴' : '▾'}</span></div>
+                            <div className={`text-[11px] leading-tight tabular-nums whitespace-nowrap ${openBioWeek === w.date ? 'text-sky-800' : 'text-gray-400'}`}>{shortMd(w.from)}~{parseDate(w.to).getDate()}</div>
+                          </td>
+                          {renderBioCells(w)}
+                        </tr>
+                        {openBioWeek === w.date && w.days.map((day, i) => renderBioDayRow(day, true, i === w.days.length - 1))}
+                      </React.Fragment>
+                    )) : bioTable.lines.map(line => renderBioDayRow(line))}
+                    <tr className="border-t border-gray-300 bg-gray-50" data-bio-avg>
+                      <td className="text-center py-2 align-middle">
+                        <div className="text-[13px] font-bold text-gray-800 leading-tight">평균</div>
+                        <div className="text-[11px] text-gray-400 leading-tight">{prevLabel}</div>
+                      </td>
+                      {BIO_TABLE_FIELDS.map(f => (
+                        <td key={f} className="text-center px-0.5 py-2 align-middle">
+                          <div className={`text-[17px] leading-tight tabular-nums ${f === 'pulse' ? 'font-medium text-gray-600' : 'font-bold text-gray-900'}`}>{bioTable.avg[f] ?? '–'}</div>
+                          <div className="h-3.5 text-[11px] leading-tight tabular-nums text-gray-400">{bioTable.prevAvg[f] ?? '–'}</div>
+                        </td>
+                      ))}
+                    </tr>
+                  </tbody>
+                </table>
+                <div className="flex justify-end gap-3 mt-2 text-[11px] text-gray-400">
+                  <span><b className="text-amber-600">●</b> 주의</span>
+                  <span><b className="text-red-600">●</b> 높음</span>
+                  <span><span className="text-red-500">▲</span><span className="text-blue-500">▼</span> 앞 측정 대비</span>
+                </div>
+                {statsMode === 'month' && <p className="text-[11px] text-gray-400 mt-1">주를 누르면 날짜별 값이 펼쳐져요.</p>}
+              </>
+            )}
+            {(bioTable.extra.weight || bioTable.extra.sleep_hours) && (
+              <div className="border-t border-gray-100 mt-3 pt-2.5">
+                {extraLine('⚖️', '체중', 'weight', 'kg')}
+                {extraLine('😴', '수면', 'sleep_hours', '시간')}
+              </div>
+            )}
+          </div>
+        );
+      };
       const weightLo = weightScale.lo;
       const weightHi = weightScale.hi;
 
@@ -8531,7 +8762,7 @@
         if (!activeRange.start || !activeRange.end) return [];
         const startD = parseDate(activeRange.start);
         const endD = parseDate(activeRange.end);
-        const firstWeekday = startD.getDay();
+        const firstWeekday = (startD.getDay() + 6) % 7; // ★ v0.9.1 주간 표와 같이 월요일 시작
         const totalDays = endD.getDate();
         const cells = [];
         for (let i = 0; i < firstWeekday; i++) cells.push(null);
@@ -8542,11 +8773,14 @@
       };
       const monthCalendarCells = statsMode === 'month' ? getMonthCalendarCells() : [];
 
-      // ★ 일별 평가등급 추이 그래프용 날짜 목록 (주간: 7일 전체, 월간: 등급 기록이 있는 날만)
-      const gradeChartDays = statsMode === 'week'
-        ? getDaysArray().map((_, i) => { const d = parseDate(activeRange.start); d.setDate(d.getDate() + i); return formatDate(d); })
-        : periodGrades.map(g => g.report_date);
       const gradeRank = { A: 5, B: 4, C: 3, D: 2, F: 1 };
+      // ★ v0.9.1 등급은 그래프 대신 글자로: 날짜별 등급, 평균(A=5…F=1 평균을 반올림), 등급별 일수
+      const GRADE_TEXT_CLASS = { A: 'text-blue-600', B: 'text-green-600', C: 'text-yellow-600', D: 'text-orange-500', F: 'text-red-600' };
+      const gradeOn = (dateStr) => periodGrades.find(pg => pg.report_date === dateStr)?.grade || null;
+      const gradeLetters = periodGrades.map(pg => pg.grade).filter(g => gradeRank[g]);
+      const averageGrade = gradeLetters.length
+        ? ['F', 'D', 'C', 'B', 'A'][Math.round(gradeLetters.reduce((s, g) => s + gradeRank[g], 0) / gradeLetters.length) - 1] : null;
+      const gradeCounts = ['A', 'B', 'C', 'D', 'F'].map(g => ({ g, n: gradeLetters.filter(x => x === g).length }));
 
 
       // ★ v0.7.9 술의 양을 화면에서 고침(서버·AI 안 거침, 본인 기록만)
@@ -9534,6 +9768,85 @@
                 loadRecords={loadWorkoutRecords} onShowInfo={setExerciseInfo}
                 session={workoutSession} setSession={setWorkoutSession} onSaveLog={saveWorkoutSessionLog} checkDuplicate={countWorkoutLogsOn} loadYesterday={loadYesterdayFlags} />
             )}
+            {/* ★ v0.9.1 부위별 운동 균형: 현황에서 운동 탭으로(운동 중에는 숨김) */}
+            {activeTab === 'workout' && !workoutSession && (
+              <div className="mt-6">
+                {exerciseBalance && (
+                  <div data-exercise-balance className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
+                    <div className="flex items-start justify-between gap-3 mb-4">
+                      <h3 className="font-bold text-gray-800">🏋️ 부위별 운동 균형</h3>
+                      <span className="shrink-0 text-[11px] font-bold text-gray-400 mt-0.5">최근 {EXERCISE_BALANCE_DAYS}일 · {exerciseBalance.referenceDate.slice(5).replace('-', '.')} 기준</span>
+                    </div>
+                    {exerciseBalance.classifiedLogs === 0 ? (
+                      <p className="text-xs text-gray-500 leading-relaxed">아직 부위가 정리된 운동 기록이 없어요. 운동 이름을 적어 기록하면 부위별로 모아서 보여드려요.</p>
+                    ) : (
+                      <>
+                        {exerciseBalance.recommended && (
+                          <div className="bg-indigo-50 border border-indigo-100 rounded-2xl px-4 py-3 mb-4">
+                            <p className="text-sm font-bold text-indigo-800">다음 추천 부위: {exerciseBalance.recommended.label}{exerciseBalance.cardioNeeded ? ' · 유산소' : ''}</p>
+                            <p className="text-[11px] text-indigo-600 mt-1 leading-relaxed">
+                              {exerciseBalance.recommended.label} 최근 {EXERCISE_BALANCE_DAYS}일 {exerciseBalance.recommended.days}일 기록 · {exerciseBalance.recommended.daysAgo === null ? '기록 없음' : `마지막 ${exerciseBalance.recommended.daysAgo}일 전`}
+                              {exerciseBalance.cardioNeeded ? ` · 유산소 ${exerciseBalance.cardioDays}일` : ''}
+                            </p>
+                          </div>
+                        )}
+                        <div className="space-y-3">
+                          {(() => {
+                            const maxDays = Math.max(1, ...exerciseBalance.summary.map(p => p.days));
+                            return exerciseBalance.summary.map(p => (
+                              <div key={`part-${p.key}`}>
+                                <div className="flex items-center gap-2 text-xs font-bold">
+                                  <span className="w-9 shrink-0 text-gray-700">{p.label}</span>
+                                  <div className="flex-1 min-w-0 h-2.5 bg-gray-100 rounded-full overflow-hidden">
+                                    <div className={`h-full rounded-full ${p.days ? 'bg-indigo-500' : ''}`} style={{ width: `${(p.days / maxDays) * 100}%` }}></div>
+                                  </div>
+                                  <span className="w-8 shrink-0 text-right text-gray-800">{p.days}일</span>
+                                  <span className={`w-16 shrink-0 text-right text-[11px] ${p.recent ? 'text-amber-600' : 'text-gray-400'}`}>
+                                    {p.recent ? '회복 중' : p.daysAgo === null ? '기록 없음' : `${p.daysAgo}일 전`}
+                                  </span>
+                                </div>
+                                {p.sessions > 0 && (
+                                  <p className="pl-11 mt-1 text-[11px] text-gray-400 leading-relaxed">
+                                    전체: {p.subs.map(s => `${s.label} ${s.count}`).join(' · ')}
+                                    {p.lacking && <span className="ml-1 font-bold text-amber-600 whitespace-nowrap">· {p.lacking.label} 비중 적음</span>}
+                                  </p>
+                                )}
+                              </div>
+                            ));
+                          })()}
+                          <div className="flex items-center gap-2 text-xs font-bold border-t border-gray-100 pt-3">
+                            <span className="w-9 shrink-0 text-gray-700">유산소</span>
+                            <span className="flex-1 min-w-0 text-gray-800">{exerciseBalance.cardioDays}일{exerciseBalance.cardioMinutes ? ` · 확인된 ${exerciseBalance.cardioMinutes}분` : ''}</span>
+                            <span className={`shrink-0 text-[11px] ${exerciseBalance.cardioNeeded ? 'text-amber-600' : 'text-green-600'}`}>{exerciseBalance.cardioNeeded ? '주 2회 권장' : '충분'}</span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-gray-400 mt-3 leading-relaxed">기록된 운동만 셉니다. 세부 부위는 그 부위 기록이 {EXERCISE_SUB_MIN_SESSIONS}회 이상일 때만 비교해요.</p>
+                      </>
+                    )}
+                    {unclassifiedExerciseCount > 0 && (
+                      <div className="mt-4 flex items-center justify-between gap-3 bg-gray-50 rounded-2xl px-4 py-3">
+                        <p className="min-w-0 text-[11px] text-gray-600 leading-relaxed">부위 정리 전 예전 운동 기록 {unclassifiedExerciseCount}건</p>
+                        <button type="button" onClick={handleClassifyExercises} disabled={isClassifyingExercises} className="shrink-0 text-xs font-bold text-indigo-600 bg-white border border-indigo-100 px-3 py-2 rounded-xl disabled:opacity-50">
+                          {isClassifyingExercises ? '정리 중...' : '정리하기'}
+                        </button>
+                      </div>
+                    )}
+                    {unclassifiedExerciseCount === 0 && unreadExerciseDetailCount > 0 && (
+                      <div className="mt-4 flex items-center justify-between gap-3 bg-gray-50 rounded-2xl px-4 py-3" data-exercise-detail-backfill>
+                        <p className="min-w-0 text-[11px] text-gray-600 leading-relaxed">
+                          무게·횟수를 아직 읽지 않은 예전 운동 기록 {unreadExerciseDetailCount}건
+                          <span className="block text-gray-400">캡처 사진에서 한 번만 읽어요(AI 사용)</span>
+                        </p>
+                        <button type="button" onClick={handleReadExerciseDetails} disabled={isReadingExerciseDetails} className="shrink-0 text-xs font-bold text-indigo-600 bg-white border border-indigo-100 px-3 py-2 rounded-xl disabled:opacity-50">
+                          {isReadingExerciseDetails ? '읽는 중...' : '읽기'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              </div>
+            )}
 
             {activeTab !== 'home' && activeTab !== 'routine' && activeTab !== 'workout' && (
               <div className="space-y-6 animate-fade-in">
@@ -9648,6 +9961,130 @@
                 )}
                 {activeTab === 'status' && (
                   <>
+                {statsMode === 'month' && (
+                  <div className="bg-white rounded-3xl px-2 py-3 shadow-sm border border-gray-100 grid grid-cols-3 text-center divide-x divide-gray-100" data-month-summary>
+                    <div>
+                      <p className="text-xs text-gray-500">💪 운동</p>
+                      <p className="text-2xl font-bold text-green-600 leading-tight">{new Set(periodLogs.filter(l => l.category === '운동').map(l => l.date)).size}<span className="text-xs font-medium text-gray-400 ml-0.5">일</span></p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">🍺 술</p>
+                      <p className="text-2xl font-bold text-orange-600 leading-tight">{new Set(periodLogs.filter(l => l.isAlcohol).map(l => l.date)).size}<span className="text-xs font-medium text-gray-400 ml-0.5">일</span></p>
+                      {alcoholAmountText(periodLogs) && <p className="text-[11px] text-gray-400 leading-tight" data-month-alcohol>{alcoholAmountText(periodLogs).replace(' · 소주 환산 ', '')}</p>}
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">📋 등급</p>
+                      <p className="text-2xl font-bold leading-tight"><span className="text-xs font-medium text-gray-400 mr-0.5">평균</span><span className={averageGrade ? GRADE_TEXT_CLASS[averageGrade] : 'text-gray-300'}>{averageGrade || '–'}</span></p>
+                    </div>
+                  </div>
+                )}
+                {bioTable?.hasTable && renderBioTable()}
+                {statsMode === 'week' ? (
+                  <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100" data-week-strip>
+                    <h3 className="font-bold text-gray-800 mb-3">📅 이번 주 운동 · 술 · 등급</h3>
+                    {(() => {
+                      const days = getDaysArray().map((_, i) => { const d = parseDate(activeRange.start); d.setDate(d.getDate() + i); return { d, dateStr: formatDate(d) }; });
+                      const countText = (has) => `${days.filter(x => has(x.dateStr)).length}일`;
+                      const stripRows = [
+                        { key: 'ex', label: '💪 운동', has: (s) => periodLogs.some(l => l.date === s && l.category === '운동'), on: 'bg-green-500 text-white', text: () => '✓' },
+                        { key: 'alc', label: '🍺 술', has: (s) => periodLogs.some(l => l.date === s && l.isAlcohol), on: 'bg-orange-100 text-orange-700', text: (s) => { const b = dayAlcoholBottles(periodLogs, s); return b == null ? '?' : b; } },
+                      ];
+                      return (
+                        <table className="w-full table-fixed border-collapse text-center">
+                          <colgroup><col style={{ width: '22%' }} /></colgroup>
+                          <thead>
+                            <tr>
+                              <th></th>
+                              {days.map(({ d, dateStr }) => <th key={`wd-${dateStr}`} className={`pb-1.5 text-[11px] font-bold ${weekdayClass(d.getDay())}`}>{WEEKDAY_NAMES[d.getDay()]}</th>)}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {stripRows.map(r => (
+                              <tr key={r.key} className="border-t border-gray-100" data-strip-row={r.key}>
+                                <td className="py-2 text-left">
+                                  <div className="text-xs font-bold text-gray-700 whitespace-nowrap">{r.label}</div>
+                                  <div className="text-[11px] text-gray-400">{countText(r.has)}</div>
+                                </td>
+                                {days.map(({ dateStr }) => {
+                                  const has = r.has(dateStr);
+                                  return (
+                                    <td key={`${r.key}-${dateStr}`} className="py-2">
+                                      <div className={`mx-auto w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-bold ${has ? r.on : 'bg-gray-50'}`} {...(r.key === 'alc' ? { 'data-day-alcohol': true } : {})}>{has ? r.text(dateStr) : ''}</div>
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))}
+                            <tr className="border-t border-gray-100" data-strip-row="grade">
+                              <td className="py-2 text-left">
+                                <div className="text-xs font-bold text-gray-700 whitespace-nowrap">📋 등급</div>
+                                <div className="text-[11px] text-gray-400">평균 <b className={averageGrade ? GRADE_TEXT_CLASS[averageGrade] : ''}>{averageGrade || '–'}</b></div>
+                              </td>
+                              {days.map(({ dateStr }) => {
+                                const g = gradeOn(dateStr);
+                                return (
+                                  <td key={`grade-${dateStr}`} className="py-2">
+                                    <div className={`text-base font-black leading-7 ${g ? GRADE_TEXT_CLASS[g] || 'text-gray-500' : 'text-gray-300 font-normal'}`}>{g || '–'}</div>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          </tbody>
+                        </table>
+                      );
+                    })()}
+                    <div className="mt-2 text-xs text-gray-500 text-center leading-relaxed">
+                      {alcoholAmountText(periodLogs) && <p>🍺 칸 숫자는 소주 환산 병 수 · 합계 {alcoholAmountText(periodLogs).replace(' · 소주 환산 ', '')}</p>}
+                      {alcoholGoal.days > 0 && (
+                        <p data-week-alcohol-free>
+                          안 마신 날 <b className="text-gray-800">{alcoholGoal.alcoholFree}일</b> / 지난 {alcoholGoal.days}일
+                          {(alcoholGoal.target || Number(profile?.goalAlcoholFreeWeekly) || 0) > 0 ? ` · 목표 ${alcoholGoal.target || Number(profile.goalAlcoholFreeWeekly)}일` : ''}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-3xl p-4 shadow-sm border border-gray-100" data-month-calendar>
+                    <div className="flex items-baseline justify-between gap-2 mb-2">
+                      <h3 className="font-bold text-gray-800">📅 {parseDate(activeRange.start).getMonth() + 1}월 한눈에</h3>
+                      <span className="text-[11px] text-gray-400 whitespace-nowrap flex items-center gap-1"><span className="inline-block w-2.5 h-2.5 rounded-[3px] bg-green-100 border border-green-300"></span>운동 · <span className="inline-block w-2.5 h-2.5 rounded-[3px] bg-orange-200"></span>술(병) · 오른쪽 아래 등급</span>
+                    </div>
+                    <div className="grid grid-cols-7 gap-[3px] text-center mb-1">
+                      {['월', '화', '수', '목', '금', '토', '일'].map((w, i) => (
+                        <span key={`wd-${w}`} className={`text-[11px] font-bold ${i === 5 ? 'text-blue-500' : i === 6 ? 'text-red-500' : 'text-gray-400'}`}>{w}</span>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-7 gap-[3px]">
+                      {monthCalendarCells.map((dateStr, i) => {
+                        if (!dateStr) return <div key={`blank-${i}`} />;
+                        const d = parseDate(dateStr);
+                        const hasEx = periodLogs.some(l => l.date === dateStr && l.category === '운동');
+                        const hasAlc = periodLogs.some(l => l.date === dateStr && l.isAlcohol);
+                        const bottles = hasAlc ? dayAlcoholBottles(periodLogs, dateStr) : null;
+                        const g = gradeOn(dateStr);
+                        const today = formatDate(new Date());
+                        const future = dateStr > today;
+                        // ★ v0.9.1 운동한 날은 연한 초록 칸, 칸마다 테두리, 오늘은 파란 테두리
+                        return (
+                          <div key={dateStr} className={`relative h-[60px] rounded-lg border ${hasEx ? 'bg-green-100 border-green-200' : 'bg-white border-gray-200'} ${dateStr === today ? 'ring-2 ring-blue-400 ring-inset' : ''} ${future ? 'opacity-40' : ''}`} data-cal-day={dateStr} data-cal-ex={hasEx ? '1' : undefined}>
+                            <span className={`absolute top-1 left-1.5 text-[11px] leading-none font-medium ${d.getDay() === 6 ? 'text-blue-500' : d.getDay() === 0 ? 'text-red-500' : hasEx ? 'text-green-800' : 'text-gray-400'}`}>{d.getDate()}</span>
+                            {hasAlc && <span className="absolute top-[22px] left-1/2 -translate-x-1/2 px-1 rounded-md bg-orange-200 text-orange-900 text-[10px] font-bold leading-[16px] whitespace-nowrap" data-cal-alc>{bottles == null ? '술' : `${bottles}병`}</span>}
+                                                        {g && <span className={`absolute bottom-1 right-1.5 text-xs leading-none font-black ${GRADE_TEXT_CLASS[g] || 'text-gray-500'}`}>{g}</span>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {gradeLetters.length > 0 && (
+                      <p className="border-t border-gray-100 mt-3 pt-2 text-[13px] text-gray-500 text-center" data-grade-counts>
+                        {gradeCounts.map(({ g, n }, i) => <span key={g}>{i ? ' · ' : ''}<b className={GRADE_TEXT_CLASS[g]}>{g}</b> {n}일</span>)}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {bioTable && !bioTable.hasTable && renderBioTable()}
+
+                {/* ★ v0.9.1 목표는 맨 아래 */}
                 {!periodGoalLoading && !periodGoal && (
                   <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -9747,477 +10184,6 @@
                     </div>
                   </div>
                 )}
-
-                {exerciseBalance && (
-                  <div data-exercise-balance className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                    <div className="flex items-start justify-between gap-3 mb-4">
-                      <h3 className="font-bold text-gray-800">🏋️ 부위별 운동 균형</h3>
-                      <span className="shrink-0 text-[11px] font-bold text-gray-400 mt-0.5">최근 {EXERCISE_BALANCE_DAYS}일 · {exerciseBalance.referenceDate.slice(5).replace('-', '.')} 기준</span>
-                    </div>
-                    {exerciseBalance.classifiedLogs === 0 ? (
-                      <p className="text-xs text-gray-500 leading-relaxed">아직 부위가 정리된 운동 기록이 없어요. 운동 이름을 적어 기록하면 부위별로 모아서 보여드려요.</p>
-                    ) : (
-                      <>
-                        {exerciseBalance.recommended && (
-                          <div className="bg-indigo-50 border border-indigo-100 rounded-2xl px-4 py-3 mb-4">
-                            <p className="text-sm font-bold text-indigo-800">다음 추천 부위: {exerciseBalance.recommended.label}{exerciseBalance.cardioNeeded ? ' · 유산소' : ''}</p>
-                            <p className="text-[11px] text-indigo-600 mt-1 leading-relaxed">
-                              {exerciseBalance.recommended.label} 최근 {EXERCISE_BALANCE_DAYS}일 {exerciseBalance.recommended.days}일 기록 · {exerciseBalance.recommended.daysAgo === null ? '기록 없음' : `마지막 ${exerciseBalance.recommended.daysAgo}일 전`}
-                              {exerciseBalance.cardioNeeded ? ` · 유산소 ${exerciseBalance.cardioDays}일` : ''}
-                            </p>
-                          </div>
-                        )}
-                        <div className="space-y-3">
-                          {(() => {
-                            const maxDays = Math.max(1, ...exerciseBalance.summary.map(p => p.days));
-                            return exerciseBalance.summary.map(p => (
-                              <div key={`part-${p.key}`}>
-                                <div className="flex items-center gap-2 text-xs font-bold">
-                                  <span className="w-9 shrink-0 text-gray-700">{p.label}</span>
-                                  <div className="flex-1 min-w-0 h-2.5 bg-gray-100 rounded-full overflow-hidden">
-                                    <div className={`h-full rounded-full ${p.days ? 'bg-indigo-500' : ''}`} style={{ width: `${(p.days / maxDays) * 100}%` }}></div>
-                                  </div>
-                                  <span className="w-8 shrink-0 text-right text-gray-800">{p.days}일</span>
-                                  <span className={`w-16 shrink-0 text-right text-[11px] ${p.recent ? 'text-amber-600' : 'text-gray-400'}`}>
-                                    {p.recent ? '회복 중' : p.daysAgo === null ? '기록 없음' : `${p.daysAgo}일 전`}
-                                  </span>
-                                </div>
-                                {p.sessions > 0 && (
-                                  <p className="pl-11 mt-1 text-[11px] text-gray-400 leading-relaxed">
-                                    전체: {p.subs.map(s => `${s.label} ${s.count}`).join(' · ')}
-                                    {p.lacking && <span className="ml-1 font-bold text-amber-600 whitespace-nowrap">· {p.lacking.label} 비중 적음</span>}
-                                  </p>
-                                )}
-                              </div>
-                            ));
-                          })()}
-                          <div className="flex items-center gap-2 text-xs font-bold border-t border-gray-100 pt-3">
-                            <span className="w-9 shrink-0 text-gray-700">유산소</span>
-                            <span className="flex-1 min-w-0 text-gray-800">{exerciseBalance.cardioDays}일{exerciseBalance.cardioMinutes ? ` · 확인된 ${exerciseBalance.cardioMinutes}분` : ''}</span>
-                            <span className={`shrink-0 text-[11px] ${exerciseBalance.cardioNeeded ? 'text-amber-600' : 'text-green-600'}`}>{exerciseBalance.cardioNeeded ? '주 2회 권장' : '충분'}</span>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-gray-400 mt-3 leading-relaxed">기록된 운동만 셉니다. 세부 부위는 그 부위 기록이 {EXERCISE_SUB_MIN_SESSIONS}회 이상일 때만 비교해요.</p>
-                      </>
-                    )}
-                    {unclassifiedExerciseCount > 0 && (
-                      <div className="mt-4 flex items-center justify-between gap-3 bg-gray-50 rounded-2xl px-4 py-3">
-                        <p className="min-w-0 text-[11px] text-gray-600 leading-relaxed">부위 정리 전 예전 운동 기록 {unclassifiedExerciseCount}건</p>
-                        <button type="button" onClick={handleClassifyExercises} disabled={isClassifyingExercises} className="shrink-0 text-xs font-bold text-indigo-600 bg-white border border-indigo-100 px-3 py-2 rounded-xl disabled:opacity-50">
-                          {isClassifyingExercises ? '정리 중...' : '정리하기'}
-                        </button>
-                      </div>
-                    )}
-                    {unclassifiedExerciseCount === 0 && unreadExerciseDetailCount > 0 && (
-                      <div className="mt-4 flex items-center justify-between gap-3 bg-gray-50 rounded-2xl px-4 py-3" data-exercise-detail-backfill>
-                        <p className="min-w-0 text-[11px] text-gray-600 leading-relaxed">
-                          무게·횟수를 아직 읽지 않은 예전 운동 기록 {unreadExerciseDetailCount}건
-                          <span className="block text-gray-400">캡처 사진에서 한 번만 읽어요(AI 사용)</span>
-                        </p>
-                        <button type="button" onClick={handleReadExerciseDetails} disabled={isReadingExerciseDetails} className="shrink-0 text-xs font-bold text-indigo-600 bg-white border border-indigo-100 px-3 py-2 rounded-xl disabled:opacity-50">
-                          {isReadingExerciseDetails ? '읽는 중...' : '읽기'}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {statsMode === 'week' ? (
-                  <div className="space-y-4">
-                    <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                      <h3 className="font-bold text-gray-800 mb-5 flex justify-between items-center">
-                        <span>🏃‍♂️ 이번 주 운동 스탬프</span>
-                        <span className="text-xs font-bold text-green-700 bg-green-100 px-2.5 py-1 rounded-lg shadow-sm">
-                          {getDaysArray().filter((_, i) => {
-                             const d = parseDate(activeRange.start); d.setDate(d.getDate() + i);
-                             return periodLogs.some(l => l.date === formatDate(d) && l.category === '운동');
-                          }).length}일 달성!
-                        </span>
-                      </h3>
-                      <div className="flex justify-between items-center px-1">
-                        {getDaysArray().map((_, i) => {
-                          const d = parseDate(activeRange.start); d.setDate(d.getDate() + i);
-                          const dateStr = formatDate(d);
-                          const hasEx = periodLogs.some(l => l.date === dateStr && l.category === '운동');
-                          return (
-                            <div key={`ex-${dateStr}`} className="flex flex-col items-center gap-2">
-                              <div className={`w-10 h-10 md:w-11 md:h-11 rounded-full flex items-center justify-center text-lg md:text-xl transition-all duration-300 ${hasEx ? 'bg-green-500 text-white shadow-md transform scale-110' : 'bg-gray-50 border-2 border-dashed border-gray-200 text-transparent'}`}>
-                                {hasEx ? '🔥' : ''}
-                              </div>
-                              <span className={`text-[10px] md:text-xs font-bold ${hasEx ? 'text-green-600' : 'text-gray-400'}`}>{['일','월','화','수','목','금','토'][d.getDay()]}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                      <h3 className="font-bold text-gray-800 mb-5 flex justify-between items-center">
-                        <span>🍺 이번 주 음주 스탬프</span>
-                        <span className="text-xs font-bold text-orange-700 bg-orange-100 px-2.5 py-1 rounded-lg shadow-sm">
-                          {getDaysArray().filter((_, i) => {
-                             const d = parseDate(activeRange.start); d.setDate(d.getDate() + i);
-                             return periodLogs.some(l => l.date === formatDate(d) && l.isAlcohol);
-                          }).length}일 음주{alcoholAmountText(periodLogs)}
-                        </span>
-                      </h3>
-                      <div className="flex justify-between items-center px-1">
-                        {getDaysArray().map((_, i) => {
-                          const d = parseDate(activeRange.start); d.setDate(d.getDate() + i);
-                          const dateStr = formatDate(d);
-                          const hasAlc = periodLogs.some(l => l.date === dateStr && l.isAlcohol);
-                          return (
-                            <div key={`alc-${dateStr}`} className="flex flex-col items-center gap-2">
-                              <div className={`w-10 h-10 md:w-11 md:h-11 rounded-full flex items-center justify-center text-lg md:text-xl transition-all duration-300 ${hasAlc ? 'bg-orange-100 text-orange-600 shadow-sm transform scale-110' : 'bg-gray-50 border-2 border-dashed border-gray-200 text-transparent'}`}>
-                                {hasAlc ? '🍺' : ''}
-                              </div>
-                              <span className={`text-[10px] md:text-xs font-bold ${hasAlc ? 'text-orange-600' : 'text-gray-400'}`}>{['일','월','화','수','목','금','토'][d.getDay()]}</span>
-                              <span className="h-3 -mt-1.5 text-[10px] font-bold text-orange-500 whitespace-nowrap" data-day-alcohol>{hasAlc ? (() => { const b = dayAlcoholBottles(periodLogs, dateStr); return b == null ? '양?' : `${b}병`; })() : ''}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      {alcoholGoal.days > 0 && (
-                        <p className="mt-3 text-xs text-gray-500 text-center" data-week-alcohol-free>
-                          안 마신 날 <b className="text-gray-800">{alcoholGoal.alcoholFree}일</b> / 지난 {alcoholGoal.days}일
-                          {(alcoholGoal.target || Number(profile?.goalAlcoholFreeWeekly) || 0) > 0 ? ` · 목표 ${alcoholGoal.target || Number(profile.goalAlcoholFreeWeekly)}일` : ''}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                      <h3 className="font-bold text-gray-800 mb-5 flex justify-between items-center">
-                        <span>🌙 이번 주 야식 스탬프</span>
-                        <span className="text-xs font-bold text-purple-700 bg-purple-100 px-2.5 py-1 rounded-lg shadow-sm">
-                          {getDaysArray().filter((_, i) => {
-                             const d = parseDate(activeRange.start); d.setDate(d.getDate() + i);
-                             return periodLogs.some(l => l.date === formatDate(d) && l.category === '야식');
-                          }).length}일 야식
-                        </span>
-                      </h3>
-                      <div className="flex justify-between items-center px-1">
-                        {getDaysArray().map((_, i) => {
-                          const d = parseDate(activeRange.start); d.setDate(d.getDate() + i);
-                          const dateStr = formatDate(d);
-                          const hasNight = periodLogs.some(l => l.date === dateStr && l.category === '야식');
-                          return (
-                            <div key={`night-${dateStr}`} className="flex flex-col items-center gap-2">
-                              <div className={`w-10 h-10 md:w-11 md:h-11 rounded-full flex items-center justify-center text-lg md:text-xl transition-all duration-300 ${hasNight ? 'bg-purple-100 text-purple-600 shadow-sm transform scale-110' : 'bg-gray-50 border-2 border-dashed border-gray-200 text-transparent'}`}>
-                                {hasNight ? '🌙' : ''}
-                              </div>
-                              <span className={`text-[10px] md:text-xs font-bold ${hasNight ? 'text-purple-600' : 'text-gray-400'}`}>{['일','월','화','수','목','금','토'][d.getDay()]}</span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="flex gap-4">
-                      <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex-1 flex flex-col items-center justify-center">
-                        <h3 className="font-bold text-gray-800 mb-1 text-sm">🏃‍♂️ 이번 달 운동</h3>
-                        <div className="text-3xl font-black text-green-500 flex items-baseline mt-2">
-                          {new Set(periodLogs.filter(l => l.category === '운동').map(l => l.date)).size}
-                          <span className="text-sm font-bold text-gray-400 ml-1">일</span>
-                        </div>
-                      </div>
-                      <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex-1 flex flex-col items-center justify-center">
-                        <h3 className="font-bold text-gray-800 mb-1 text-sm">🍺 이번 달 음주</h3>
-                        <div className="text-3xl font-black text-orange-500 flex items-baseline mt-2">
-                          {new Set(periodLogs.filter(l => l.isAlcohol).map(l => l.date)).size}
-                          <span className="text-sm font-bold text-gray-400 ml-1">일</span>
-                        </div>
-                        {alcoholAmountText(periodLogs) && <p className="text-[11px] font-bold text-orange-600 mt-1" data-month-alcohol>{alcoholAmountText(periodLogs).replace(' · ', '')}</p>}
-                      </div>
-                    </div>
-
-                    <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                      <h3 className="font-bold text-gray-800 mb-4">📅 음주 · 야식 캘린더</h3>
-                      <div className="grid grid-cols-7 gap-1.5 text-center mb-2">
-                        {['일','월','화','수','목','금','토'].map(w => (
-                          <span key={`wd-${w}`} className="text-[10px] font-bold text-gray-400">{w}</span>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-7 gap-1.5">
-                        {monthCalendarCells.map((dateStr, i) => {
-                          if (!dateStr) return <div key={`blank-${i}`} />;
-                          const hasAlc = periodLogs.some(l => l.date === dateStr && l.isAlcohol);
-                          const hasNight = periodLogs.some(l => l.date === dateStr && l.category === '야식');
-                          const d = parseDate(dateStr);
-                          return (
-                            <div key={dateStr} className={`aspect-square rounded-lg flex flex-col items-center justify-center text-[10px] ${hasAlc || hasNight ? 'bg-gray-50' : ''}`}>
-                              <span className="text-gray-400 font-medium">{d.getDate()}</span>
-                              <span className="flex gap-0.5 mt-0.5 leading-none">
-                                {hasAlc && <span title="음주">🍺</span>}
-                                {hasNight && <span title="야식">🌙</span>}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <div className="flex justify-center gap-4 mt-3 text-xs font-medium text-gray-500">
-                        <span className="flex items-center gap-1">🍺 음주</span>
-                        <span className="flex items-center gap-1">🌙 야식</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100">
-                  <h3 className="font-bold text-gray-800 mb-3 flex justify-between items-center">
-                    <span>🩺 혈압 트렌드</span>
-                  </h3>
-
-                  {!bpSeries.some(item => item.sys !== null) ? (
-                    <div className="flex items-center justify-center h-32 text-gray-400 text-sm border-b-2 border-gray-100 bg-gray-50/50 rounded-xl">데이터가 없습니다.</div>
-                  ) : (
-                    <div className="relative w-full">
-                      <div className="absolute top-0 left-0 right-0 h-36 pointer-events-none z-0">
-                        <div className="absolute left-0 right-0 border-t border-dashed border-green-300" style={{top: `${bpScale.position(120)}%`}}></div>
-                        <div className="absolute left-0 z-20 -translate-y-1/2" style={{top: `${bpScale.position(120)}%`}}>
-                          <span className="text-[10px] text-green-600 bg-white/90 px-1 rounded shadow-sm font-bold backdrop-blur-sm">120</span>
-                        </div>
-                        <div className="absolute left-0 right-0 border-t border-dashed border-green-300" style={{top: `${bpScale.position(80)}%`}}></div>
-                        <div className="absolute left-0 z-20 -translate-y-1/2" style={{top: `${bpScale.position(80)}%`}}>
-                          <span className="text-[10px] text-green-600 bg-white/90 px-1 rounded shadow-sm font-bold backdrop-blur-sm">80</span>
-                        </div>
-                        <div className="absolute bottom-0 left-0 right-0 border-b-2 border-gray-100"></div>
-                      </div>
-
-                      <div className="overflow-x-auto no-scrollbar pb-8 relative z-10">
-                        <div className="flex items-end h-36 px-6 min-w-max relative">
-                          {bpSeries.map((item, index) => {
-                            const { dateStr, sys: avgSys, dia: avgDia, count } = item;
-                            const topPos = avgSys !== null ? bpScale.position(avgSys) : 100;
-                            const botPos = avgDia !== null ? bpScale.position(avgDia) : 100;
-                            const height = botPos - topPos;
-                            const d = parseDate(dateStr);
-                            const gapClass = statsMode === 'month' ? 'mx-3' : 'flex-1 mx-1';
-
-                            return (
-                              <div key={`bp-${dateStr}`} className={`flex flex-col items-center group relative h-full z-10 w-8 ${gapClass}`}>
-                                {avgSys && avgDia && (
-                                  <div className="w-full flex justify-center items-start h-full relative">
-                                    <div data-trend-label="bp" className="absolute text-[10px] leading-none text-slate-700 bg-slate-100/95 border border-slate-200 px-1.5 py-1 rounded-md whitespace-nowrap z-50 pointer-events-none shadow-sm font-bold"
-                                         style={{ top: getTrendLabelTop(topPos, index), left: '50%', transform: 'translateX(-50%)' }}>
-                                      {avgSys}/{avgDia} {count > 1 ? `(${count}회)` : ''}
-                                    </div>
-                                    <div className="absolute w-[2px] bg-red-200 border-l border-dashed border-red-400" style={{top: `${topPos}%`, height: `${height}%`}}></div>
-                                    <div className="absolute w-2 h-2 rounded-full bg-red-500 shadow-sm" style={{top: `calc(${topPos}% - 4px)`}}></div>
-                                    <div className="absolute w-2 h-2 rounded-full bg-blue-500 shadow-sm" style={{top: `calc(${botPos}% - 4px)`}}></div>
-                                  </div>
-                                )}
-                                <span className="text-[10px] text-gray-500 mt-2 absolute -bottom-6 whitespace-nowrap font-medium">
-                                  {statsMode === 'month' ? `${d.getMonth()+1}/${d.getDate()}` : ['일','월','화','수','목','금','토'][d.getDay()]}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                  <div className="flex justify-center gap-4 mt-2 text-xs font-medium text-gray-500">
-                    <span className="flex items-center"><div className="w-2 h-2 rounded-full bg-red-500 mr-1"></div> 수축기</span>
-                    <span className="flex items-center"><div className="w-2 h-2 rounded-full bg-blue-500 mr-1"></div> 이완기</span>
-                  </div>
-                </div>
-
-                <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100">
-                  <h3 className="font-bold text-gray-800 mb-3 flex justify-between items-center">
-                    <span>🩸 공복 혈당 트렌드</span>
-                  </h3>
-                  {!sugarSeries.some(item => item.avg !== null) ? (
-                    <div className="flex items-center justify-center h-32 text-gray-400 text-sm border-b-2 border-gray-100 bg-gray-50/50 rounded-xl">데이터가 없습니다.</div>
-                  ) : (
-                    <div className="relative w-full">
-                      <div className="absolute top-0 left-0 right-0 h-36 pointer-events-none z-0">
-                        <div className="absolute left-0 right-0 border-t border-dashed border-pink-300" style={{top: `${sugarScale.position(126)}%`}}></div>
-                        <div className="absolute left-0 z-20 -translate-y-1/2" style={{top: `${sugarScale.position(126)}%`}}>
-                          <span className="text-[10px] text-pink-500 bg-white/90 px-1 rounded shadow-sm font-bold backdrop-blur-sm">126</span>
-                        </div>
-                        <div className="absolute left-0 right-0 border-t border-dashed border-green-300" style={{top: `${sugarScale.position(100)}%`}}></div>
-                        <div className="absolute left-0 z-20 -translate-y-1/2" style={{top: `${sugarScale.position(100)}%`}}>
-                          <span className="text-[10px] text-pink-500 bg-white/90 px-1 rounded shadow-sm font-bold backdrop-blur-sm">100</span>
-                        </div>
-                        <div className="absolute bottom-0 left-0 right-0 border-b-2 border-gray-100"></div>
-                      </div>
-
-                      <div className="overflow-x-auto no-scrollbar pb-8 relative z-10">
-                        <div className="flex items-end h-36 px-6 min-w-max relative">
-                          {sugarSeries.map((item, index) => {
-                            const { dateStr, avg: avgSugar } = item;
-                            const topPos = avgSugar !== null ? sugarScale.position(avgSugar) : null;
-                            const d = parseDate(dateStr);
-                            const gapClass = statsMode === 'month' ? 'mx-3' : 'flex-1 mx-1';
-
-                            return (
-                              <div key={`sugar-${dateStr}`} className={`flex flex-col items-center group relative h-full z-10 w-8 ${gapClass}`}>
-                                {avgSugar && (
-                                  <div className="w-full flex justify-center items-start h-full relative">
-                                    <div data-trend-label="sugar" className="absolute text-[10px] leading-none text-pink-700 bg-pink-50/95 border border-pink-200 px-1.5 py-1 rounded-md whitespace-nowrap z-50 pointer-events-none shadow-sm font-bold"
-                                         style={{ top: getTrendLabelTop(topPos, index), left: '50%', transform: 'translateX(-50%)' }}>
-                                      {avgSugar}
-                                    </div>
-                                    <div className="absolute w-2 h-2 rounded-full bg-pink-500 shadow-sm" style={{top: `calc(${topPos}% - 4px)`}}></div>
-                                    <div className="absolute w-[2px] bg-pink-100" style={{top: `${topPos}%`, height: `calc(100% - ${topPos}%)`}}></div>
-                                  </div>
-                                )}
-                                <span className="text-[10px] text-gray-500 mt-2 absolute -bottom-6 whitespace-nowrap font-medium">
-                                  {statsMode === 'month' ? `${d.getMonth()+1}/${d.getDate()}` : ['일','월','화','수','목','금','토'][d.getDay()]}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100">
-                  <h3 className="font-bold text-gray-800 mb-3 flex justify-between items-center">
-                    <span>⚖️ 체중 트렌드</span>
-                  </h3>
-                  {weightValues.length === 0 ? (
-                    <div className="flex items-center justify-center h-32 text-gray-400 text-sm border-b-2 border-gray-100 bg-gray-50/50 rounded-xl">데이터가 없습니다.</div>
-                  ) : (
-                    <div className="relative w-full">
-                      <div className="absolute top-0 left-0 right-0 h-36 pointer-events-none z-0">
-                        <div className="absolute left-0 z-20" style={{top: '0%'}}>
-                          <span className="text-[10px] text-purple-600 bg-white/90 px-1 rounded shadow-sm font-bold backdrop-blur-sm">{weightHi.toFixed(1)}kg</span>
-                        </div>
-                        <div className="absolute left-0 z-20 -translate-y-full" style={{top: '100%'}}>
-                          <span className="text-[10px] text-purple-600 bg-white/90 px-1 rounded shadow-sm font-bold backdrop-blur-sm">{weightLo.toFixed(1)}kg</span>
-                        </div>
-                        <div className="absolute bottom-0 left-0 right-0 border-b-2 border-gray-100"></div>
-                      </div>
-
-                      <div className="overflow-x-auto no-scrollbar pb-8 relative z-10">
-                        <div className="flex items-end h-36 px-6 min-w-max relative">
-                          {weightSeries.map((w, index) => {
-                            const topPos = w.avg !== null ? weightScale.position(w.avg) : null;
-                            const d = parseDate(w.dateStr);
-                            const gapClass = statsMode === 'month' ? 'mx-3' : 'flex-1 mx-1';
-                            return (
-                              <div key={`weight-${w.dateStr}`} className={`flex flex-col items-center group relative h-full z-10 w-8 ${gapClass}`}>
-                                {w.avg !== null && (
-                                  <div className="w-full flex justify-center items-start h-full relative">
-                                    <div data-trend-label="weight" className="absolute text-[10px] leading-none text-purple-700 bg-purple-50/95 border border-purple-200 px-1.5 py-1 rounded-md whitespace-nowrap z-50 pointer-events-none shadow-sm font-bold"
-                                         style={{ top: getTrendLabelTop(topPos, index), left: '50%', transform: 'translateX(-50%)' }}>
-                                      {w.avg.toFixed(1)}kg
-                                    </div>
-                                    <div className="absolute w-2 h-2 rounded-full bg-purple-500 shadow-sm" style={{top: `calc(${topPos}% - 4px)`}}></div>
-                                    <div className="absolute w-[2px] bg-purple-100" style={{top: `${topPos}%`, height: `calc(100% - ${topPos}%)`}}></div>
-                                  </div>
-                                )}
-                                <span className="text-[10px] text-gray-500 mt-2 absolute -bottom-6 whitespace-nowrap font-medium">
-                                  {statsMode === 'month' ? `${d.getMonth()+1}/${d.getDate()}` : ['일','월','화','수','목','금','토'][d.getDay()]}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100">
-                  <h3 className="font-bold text-gray-800 mb-3 flex justify-between items-center">
-                    <span>😴 수면 시간 트렌드</span>
-                  </h3>
-                  {sleepSeries.every(s => s.avg === null) ? (
-                    <div className="flex items-center justify-center h-32 text-gray-400 text-sm border-b-2 border-gray-100 bg-gray-50/50 rounded-xl">데이터가 없습니다.</div>
-                  ) : (
-                    <div className="relative w-full">
-                      <div className="absolute top-0 left-0 right-0 h-36 pointer-events-none z-0">
-                        <div className="absolute left-0 right-0 border-t border-dashed border-indigo-300" style={{top: `${sleepScale.position(7)}%`}}></div>
-                        <div className="absolute left-0 z-20 -translate-y-1/2" style={{top: `${sleepScale.position(7)}%`}}>
-                          <span className="text-[10px] text-indigo-600 bg-white/90 px-1 rounded shadow-sm font-bold backdrop-blur-sm">권장 7시간</span>
-                        </div>
-                        <div className="absolute bottom-0 left-0 right-0 border-b-2 border-gray-100"></div>
-                      </div>
-
-                      <div className="overflow-x-auto no-scrollbar pb-8 relative z-10">
-                        <div className="flex items-end h-36 px-6 min-w-max relative">
-                          {sleepSeries.map((s, index) => {
-                            const topPos = s.avg !== null ? sleepScale.position(s.avg) : 100;
-                            const d = parseDate(s.dateStr);
-                            const gapClass = statsMode === 'month' ? 'mx-3' : 'flex-1 mx-1';
-                            return (
-                              <div key={`sleep-${s.dateStr}`} className={`flex flex-col items-center group relative h-full z-10 w-8 ${gapClass}`}>
-                                <div className="w-full flex justify-center items-end h-full relative">
-                                  {s.avg !== null && (
-                                    <>
-                                      <div data-trend-label="sleep" className="absolute text-[10px] leading-none text-indigo-700 bg-indigo-50/95 border border-indigo-200 px-1.5 py-1 rounded-md whitespace-nowrap z-50 pointer-events-none shadow-sm font-bold"
-                                           style={{ top: getTrendLabelTop(topPos, index), left: '50%', transform: 'translateX(-50%)' }}>
-                                        {s.avg.toFixed(1)}시간
-                                      </div>
-                                      <div className="absolute bottom-0 w-4 bg-indigo-400 rounded-t-md" style={{height: `calc(100% - ${topPos}%)`}}></div>
-                                    </>
-                                  )}
-                                </div>
-                                <span className="text-[10px] text-gray-500 mt-2 absolute -bottom-6 whitespace-nowrap font-medium">
-                                  {statsMode === 'month' ? `${d.getMonth()+1}/${d.getDate()}` : ['일','월','화','수','목','금','토'][d.getDay()]}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                  <h3 className="font-bold text-gray-800 mb-6 flex justify-between items-center">
-                    <span>📋 일별 평가등급 추이</span>
-                  </h3>
-                  {gradeChartDays.length === 0 ? (
-                    <div className="flex items-center justify-center h-40 text-gray-400 text-sm border-b-2 border-gray-100 pb-2 bg-gray-50/50 rounded-xl">데이터가 없습니다.</div>
-                  ) : (
-                    <div className="relative w-full pt-2">
-                      <div className="absolute top-2 left-0 right-0 h-40 pointer-events-none z-0">
-                        {['A','B','C','D','F'].map(g => (
-                          <div key={`grade-line-${g}`} className="absolute left-0 z-20 -translate-y-1/2" style={{top: `${100 - ((gradeRank[g] - 1) / 4) * 100}%`}}>
-                            <span className="text-[10px] text-gray-400 bg-white/90 px-1 rounded font-bold">{g}</span>
-                          </div>
-                        ))}
-                        <div className="absolute bottom-0 left-0 right-0 border-b-2 border-gray-100"></div>
-                      </div>
-
-                      <div className="overflow-x-auto no-scrollbar pb-8 relative z-10">
-                        <div className="flex items-end h-40 px-6 min-w-max relative">
-                          {gradeChartDays.map(dateStr => {
-                            const g = periodGrades.find(pg => pg.report_date === dateStr);
-                            const rank = g ? gradeRank[g.grade] : null;
-                            const topPos = rank ? 100 - ((rank - 1) / 4) * 100 : null;
-                            const d = parseDate(dateStr);
-                            const gapClass = statsMode === 'month' ? 'mx-3' : 'flex-1 mx-1';
-                            return (
-                              <div key={`grade-${dateStr}`} className={`flex flex-col items-center group relative h-full z-10 w-8 ${gapClass}`}>
-                                {rank && (
-                                  <div className="w-full flex justify-center items-start h-full relative">
-                                    <div className="opacity-0 group-hover:opacity-100 absolute bg-gray-800 text-white text-[11px] px-2 py-1 rounded whitespace-nowrap z-50 transition-opacity pointer-events-none shadow-md font-bold"
-                                         style={{ top: `calc(${topPos}% - 24px)`, left: '50%', transform: 'translateX(-50%)' }}>
-                                      {g.grade}등급
-                                    </div>
-                                    <div className={`absolute w-2.5 h-2.5 rounded-full shadow-sm ${getGradeColor(g.grade)}`} style={{top: `calc(${topPos}% - 5px)`}}></div>
-                                  </div>
-                                )}
-                                <span className="text-[10px] text-gray-500 mt-2 absolute -bottom-6 whitespace-nowrap font-medium">
-                                  {statsMode === 'month' ? `${d.getMonth()+1}/${d.getDate()}` : ['일','월','화','수','목','금','토'][d.getDay()]}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
 
                   </>
                 )}
