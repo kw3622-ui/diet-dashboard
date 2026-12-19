@@ -1,6 +1,6 @@
 # 진행 상황과 일정 (다른 PC에서 이어서 작업하기)
 
-마지막 정리: 2026-12-01. 작업 규칙은 `CLAUDE.md`, 운동 코치 설계는 `WORKOUT_COACH_PLAN.md`에 있습니다.
+마지막 정리: 2026-12-19. 작업 규칙은 `CLAUDE.md`, 운동 코치 설계는 `WORKOUT_COACH_PLAN.md`에 있습니다.
 
 ## 지금 상태
 
@@ -17,6 +17,18 @@
 
 - 아래 메뉴는 홈 · 습관 · 운동 · 현황 · 건강분석 5칸입니다(습관을 끈 사용자는 4칸).
 - 가족 회원 2명이 씁니다. 다른 회원(`6ed2e5f4…`)의 예전 운동 기록 19건은 부위 분류 전이라 손대지 않았습니다.
+
+## 새 대화 시작 메모 (2026-12-19, 대화 비우기 전 정리)
+
+- **이어서 할 일 없음**: v0.9.0까지 운영 반영·커밋 끝. 다음 요청은 새로 시작하면 됩니다.
+- **작업 순서(굳어진 방식)**: 운영 `index.html`을 복사해 `index_vX.Y.Z.html` 시험판 → 스크래치 패치 스크립트(CRLF 맞춤, 정확히 1곳 바꾸기)로 수정 → `node .claude/tools/check-jsx.cjs index_vX.Y.Z.html`(JSX 검사, gitignore, babel 설치됨) → 새 검사 `tests/기능-vX.Y.Z.cjs` 1개만 `| tail -5` → `RELEASE_vX.Y.Z.md`·이 파일 기록 → "커밋하고 push" → "운영까지 배포해주세요"면 운영을 `index_rollback_pre_vX.Y.Z.html`로 백업, 시험판을 `index.html`로, `version.json` 올림, `node tests/new-version-v0.8.3.cjs index.html` 확인 후 커밋·push.
+- **코드 위치(grep용 이름)**
+  - 운동 화면: `function WorkoutSession`. 종목 한 줄 `pickRow`, 공통 찾기 칸 `renderSearchPanel({ exclude, onClose, action, showRemoved, note })`·`searchSectionsFor`, 추천대로 더 넣기 `recoAddParts`·`recoAddSearch`·`toggleRecoExtra`, 평가 카드 빠진 종목 거르기 `gone`.
+  - 습관: 여러 시간대 `slots`·`pickSlot`·`_slots`(시간대마다 한 줄 저장, `saveRoutine`에서 뺌), 이번 주 막대 `ROUTINE_BAR`·`data-routine-week`.
+  - 사진 음식 이름표 `logs.food_labels`: 먹은 양 `eaten`(none·quarter·half·three·all), 직접 `amount {n, unit}`, 함께 먹은 사람 `people`(2~4), 나눠 먹음 `shared`(`guessFoodShared`·`foodIsShared`·`withShared`, 나눠 먹으면 내 몫 기준).
+  - 서버 `diet-ai_v0.0.34.ts`: `getConfirmedFoodContext`·`getFoodLabelContext`·`getFoodPeopleNote`·`foodLineText`.
+- **아직 확인 못 한 것**: 사진 식단 분석이 v0.0.32 뒤로 충분히 길어졌는지, 폰에서 "직접" 숫자 칸에 숫자 자판이 뜨는지, 운동 평가 카드에 뺀 종목이 보이던 문제(원인 못 찾음, v0.8.7에서 거르기만 추가)가 다시 생기는지.
+- **정리 권장**: `private/2024년(종합)-비밀번호제거.PDF`(건강검진 PDF, gitignore됨)는 다 썼으면 지우기.
 
 ## 지금까지 한 일
 
