@@ -8760,7 +8760,7 @@
         if (!activeRange.start || !activeRange.end) return [];
         const startD = parseDate(activeRange.start);
         const endD = parseDate(activeRange.end);
-        const firstWeekday = startD.getDay();
+        const firstWeekday = (startD.getDay() + 6) % 7; // ★ v0.9.1 주간 표와 같이 월요일 시작
         const totalDays = endD.getDate();
         const cells = [];
         for (let i = 0; i < firstWeekday; i++) cells.push(null);
@@ -8771,11 +8771,14 @@
       };
       const monthCalendarCells = statsMode === 'month' ? getMonthCalendarCells() : [];
 
-      // ★ 일별 평가등급 추이 그래프용 날짜 목록 (주간: 7일 전체, 월간: 등급 기록이 있는 날만)
-      const gradeChartDays = statsMode === 'week'
-        ? getDaysArray().map((_, i) => { const d = parseDate(activeRange.start); d.setDate(d.getDate() + i); return formatDate(d); })
-        : periodGrades.map(g => g.report_date);
       const gradeRank = { A: 5, B: 4, C: 3, D: 2, F: 1 };
+      // ★ v0.9.1 등급은 그래프 대신 글자로: 날짜별 등급, 평균(A=5…F=1 평균을 반올림), 등급별 일수
+      const GRADE_TEXT_CLASS = { A: 'text-blue-600', B: 'text-green-600', C: 'text-yellow-600', D: 'text-orange-500', F: 'text-red-600' };
+      const gradeOn = (dateStr) => periodGrades.find(pg => pg.report_date === dateStr)?.grade || null;
+      const gradeLetters = periodGrades.map(pg => pg.grade).filter(g => gradeRank[g]);
+      const averageGrade = gradeLetters.length
+        ? ['F', 'D', 'C', 'B', 'A'][Math.round(gradeLetters.reduce((s, g) => s + gradeRank[g], 0) / gradeLetters.length) - 1] : null;
+      const gradeCounts = ['A', 'B', 'C', 'D', 'F'].map(g => ({ g, n: gradeLetters.filter(x => x === g).length }));
 
 
       // ★ v0.7.9 술의 양을 화면에서 고침(서버·AI 안 거침, 본인 기록만)
@@ -9956,7 +9959,129 @@
                 )}
                 {activeTab === 'status' && (
                   <>
+                {statsMode === 'month' && (
+                  <div className="bg-white rounded-3xl px-2 py-3 shadow-sm border border-gray-100 grid grid-cols-3 text-center divide-x divide-gray-100" data-month-summary>
+                    <div>
+                      <p className="text-xs text-gray-500">💪 운동</p>
+                      <p className="text-2xl font-bold text-green-600 leading-tight">{new Set(periodLogs.filter(l => l.category === '운동').map(l => l.date)).size}<span className="text-xs font-medium text-gray-400 ml-0.5">일</span></p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">🍺 술</p>
+                      <p className="text-2xl font-bold text-orange-600 leading-tight">{new Set(periodLogs.filter(l => l.isAlcohol).map(l => l.date)).size}<span className="text-xs font-medium text-gray-400 ml-0.5">일</span></p>
+                      {alcoholAmountText(periodLogs) && <p className="text-[11px] text-gray-400 leading-tight" data-month-alcohol>{alcoholAmountText(periodLogs).replace(' · 소주 환산 ', '')}</p>}
+                    </div>
+                    <div>
+                      <p className="text-xs text-gray-500">📋 등급</p>
+                      <p className="text-2xl font-bold leading-tight"><span className="text-xs font-medium text-gray-400 mr-0.5">평균</span><span className={averageGrade ? GRADE_TEXT_CLASS[averageGrade] : 'text-gray-300'}>{averageGrade || '–'}</span></p>
+                    </div>
+                  </div>
+                )}
                 {bioTable?.hasTable && renderBioTable()}
+                {statsMode === 'week' ? (
+                  <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100" data-week-strip>
+                    <h3 className="font-bold text-gray-800 mb-3">📅 이번 주 운동 · 술 · 등급</h3>
+                    {(() => {
+                      const days = getDaysArray().map((_, i) => { const d = parseDate(activeRange.start); d.setDate(d.getDate() + i); return { d, dateStr: formatDate(d) }; });
+                      const countText = (has) => `${days.filter(x => has(x.dateStr)).length}일`;
+                      const stripRows = [
+                        { key: 'ex', label: '💪 운동', has: (s) => periodLogs.some(l => l.date === s && l.category === '운동'), on: 'bg-green-500 text-white', text: () => '✓' },
+                        { key: 'alc', label: '🍺 술', has: (s) => periodLogs.some(l => l.date === s && l.isAlcohol), on: 'bg-orange-100 text-orange-700', text: (s) => { const b = dayAlcoholBottles(periodLogs, s); return b == null ? '?' : b; } },
+                      ];
+                      return (
+                        <table className="w-full table-fixed border-collapse text-center">
+                          <colgroup><col style={{ width: '22%' }} /></colgroup>
+                          <thead>
+                            <tr>
+                              <th></th>
+                              {days.map(({ d, dateStr }) => <th key={`wd-${dateStr}`} className={`pb-1.5 text-[11px] font-bold ${weekdayClass(d.getDay())}`}>{WEEKDAY_NAMES[d.getDay()]}</th>)}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {stripRows.map(r => (
+                              <tr key={r.key} className="border-t border-gray-100" data-strip-row={r.key}>
+                                <td className="py-2 text-left">
+                                  <div className="text-xs font-bold text-gray-700 whitespace-nowrap">{r.label}</div>
+                                  <div className="text-[11px] text-gray-400">{countText(r.has)}</div>
+                                </td>
+                                {days.map(({ dateStr }) => {
+                                  const has = r.has(dateStr);
+                                  return (
+                                    <td key={`${r.key}-${dateStr}`} className="py-2">
+                                      <div className={`mx-auto w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-bold ${has ? r.on : 'bg-gray-50'}`} {...(r.key === 'alc' ? { 'data-day-alcohol': true } : {})}>{has ? r.text(dateStr) : ''}</div>
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            ))}
+                            <tr className="border-t border-gray-100" data-strip-row="grade">
+                              <td className="py-2 text-left">
+                                <div className="text-xs font-bold text-gray-700 whitespace-nowrap">📋 등급</div>
+                                <div className="text-[11px] text-gray-400">평균 <b className={averageGrade ? GRADE_TEXT_CLASS[averageGrade] : ''}>{averageGrade || '–'}</b></div>
+                              </td>
+                              {days.map(({ dateStr }) => {
+                                const g = gradeOn(dateStr);
+                                return (
+                                  <td key={`grade-${dateStr}`} className="py-2">
+                                    <div className={`text-base font-black leading-7 ${g ? GRADE_TEXT_CLASS[g] || 'text-gray-500' : 'text-gray-300 font-normal'}`}>{g || '–'}</div>
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          </tbody>
+                        </table>
+                      );
+                    })()}
+                    <div className="mt-2 text-xs text-gray-500 text-center leading-relaxed">
+                      {alcoholAmountText(periodLogs) && <p>🍺 칸 숫자는 소주 환산 병 수 · 합계 {alcoholAmountText(periodLogs).replace(' · 소주 환산 ', '')}</p>}
+                      {alcoholGoal.days > 0 && (
+                        <p data-week-alcohol-free>
+                          안 마신 날 <b className="text-gray-800">{alcoholGoal.alcoholFree}일</b> / 지난 {alcoholGoal.days}일
+                          {(alcoholGoal.target || Number(profile?.goalAlcoholFreeWeekly) || 0) > 0 ? ` · 목표 ${alcoholGoal.target || Number(profile.goalAlcoholFreeWeekly)}일` : ''}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-white rounded-3xl p-4 shadow-sm border border-gray-100" data-month-calendar>
+                    <div className="flex items-baseline justify-between gap-2 mb-2">
+                      <h3 className="font-bold text-gray-800">📅 {parseDate(activeRange.start).getMonth() + 1}월 한눈에</h3>
+                      <span className="text-[11px] text-gray-400 whitespace-nowrap">💪 운동 · 🍺 술(병) · 오른쪽 아래 등급</span>
+                    </div>
+                    <div className="grid grid-cols-7 gap-[3px] text-center mb-1">
+                      {['월', '화', '수', '목', '금', '토', '일'].map((w, i) => (
+                        <span key={`wd-${w}`} className={`text-[11px] font-bold ${i === 5 ? 'text-blue-500' : i === 6 ? 'text-red-500' : 'text-gray-400'}`}>{w}</span>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-7 gap-[3px]">
+                      {monthCalendarCells.map((dateStr, i) => {
+                        if (!dateStr) return <div key={`blank-${i}`} />;
+                        const d = parseDate(dateStr);
+                        const hasEx = periodLogs.some(l => l.date === dateStr && l.category === '운동');
+                        const hasAlc = periodLogs.some(l => l.date === dateStr && l.isAlcohol);
+                        const bottles = hasAlc ? dayAlcoholBottles(periodLogs, dateStr) : null;
+                        const g = gradeOn(dateStr);
+                        const future = dateStr > formatDate(new Date());
+                        return (
+                          <div key={dateStr} className={`relative h-[60px] rounded-lg bg-gray-50 ${future ? 'opacity-40' : ''}`} data-cal-day={dateStr}>
+                            <span className={`absolute top-1 left-1.5 text-[11px] leading-none font-medium ${d.getDay() === 6 ? 'text-blue-500' : d.getDay() === 0 ? 'text-red-500' : 'text-gray-400'}`}>{d.getDate()}</span>
+                            <span className="absolute top-[18px] inset-x-0 text-center text-[19px] leading-none whitespace-nowrap">{hasEx ? '💪' : ''}{hasAlc ? '🍺' : ''}</span>
+                            {hasAlc && <span className="absolute bottom-1 left-1.5 text-[11px] leading-none font-medium text-orange-600">{bottles == null ? '?' : bottles}</span>}
+                            {g && <span className={`absolute bottom-1 right-1.5 text-xs leading-none font-black ${GRADE_TEXT_CLASS[g] || 'text-gray-500'}`}>{g}</span>}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {gradeLetters.length > 0 && (
+                      <p className="border-t border-gray-100 mt-3 pt-2 text-[13px] text-gray-500 text-center" data-grade-counts>
+                        {gradeCounts.map(({ g, n }, i) => <span key={g}>{i ? ' · ' : ''}<b className={GRADE_TEXT_CLASS[g]}>{g}</b> {n}일</span>)}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {bioTable && !bioTable.hasTable && renderBioTable()}
+
+                {/* ★ v0.9.1 목표는 맨 아래 */}
                 {!periodGoalLoading && !periodGoal && (
                   <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -10056,158 +10181,6 @@
                     </div>
                   </div>
                 )}
-
-                {statsMode === 'week' ? (
-                  <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100" data-week-strip>
-                    <h3 className="font-bold text-gray-800 mb-3">📅 이번 주 운동 · 술 · 야식</h3>
-                    {(() => {
-                      const days = getDaysArray().map((_, i) => { const d = parseDate(activeRange.start); d.setDate(d.getDate() + i); return { d, dateStr: formatDate(d) }; });
-                      const stripRows = [
-                        { key: 'ex', label: '🏃 운동', has: (s) => periodLogs.some(l => l.date === s && l.category === '운동'), on: 'bg-green-500 text-white', text: () => '✓' },
-                        { key: 'alc', label: '🍺 술', has: (s) => periodLogs.some(l => l.date === s && l.isAlcohol), on: 'bg-orange-100 text-orange-700', text: (s) => { const b = dayAlcoholBottles(periodLogs, s); return b == null ? '?' : b; } },
-                        { key: 'night', label: '🌙 야식', has: (s) => periodLogs.some(l => l.date === s && l.category === '야식'), on: 'bg-purple-100 text-purple-700', text: () => '✓' },
-                      ];
-                      return (
-                        <table className="w-full table-fixed border-collapse text-center">
-                          <colgroup><col style={{ width: '22%' }} /></colgroup>
-                          <thead>
-                            <tr>
-                              <th></th>
-                              {days.map(({ d, dateStr }) => <th key={`wd-${dateStr}`} className={`pb-1.5 text-[11px] font-bold ${weekdayClass(d.getDay())}`}>{WEEKDAY_NAMES[d.getDay()]}</th>)}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {stripRows.map(r => (
-                              <tr key={r.key} className="border-t border-gray-100" data-strip-row={r.key}>
-                                <td className="py-2 text-left">
-                                  <div className="text-xs font-bold text-gray-700 whitespace-nowrap">{r.label}</div>
-                                  <div className="text-[11px] text-gray-400">{days.filter(x => r.has(x.dateStr)).length}일</div>
-                                </td>
-                                {days.map(({ dateStr }) => {
-                                  const has = r.has(dateStr);
-                                  return (
-                                    <td key={`${r.key}-${dateStr}`} className="py-2">
-                                      <div className={`mx-auto w-7 h-7 rounded-lg flex items-center justify-center text-[11px] font-bold ${has ? r.on : 'bg-gray-50'}`} {...(r.key === 'alc' ? { 'data-day-alcohol': true } : {})}>{has ? r.text(dateStr) : ''}</div>
-                                    </td>
-                                  );
-                                })}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      );
-                    })()}
-                    <div className="mt-2 text-xs text-gray-500 text-center leading-relaxed">
-                      {alcoholAmountText(periodLogs) && <p>🍺 칸 숫자는 소주 환산 병 수 · 합계 {alcoholAmountText(periodLogs).replace(' · 소주 환산 ', '')}</p>}
-                      {alcoholGoal.days > 0 && (
-                        <p data-week-alcohol-free>
-                          안 마신 날 <b className="text-gray-800">{alcoholGoal.alcoholFree}일</b> / 지난 {alcoholGoal.days}일
-                          {(alcoholGoal.target || Number(profile?.goalAlcoholFreeWeekly) || 0) > 0 ? ` · 목표 ${alcoholGoal.target || Number(profile.goalAlcoholFreeWeekly)}일` : ''}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="flex gap-4">
-                      <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex-1 flex flex-col items-center justify-center">
-                        <h3 className="font-bold text-gray-800 mb-1 text-sm">🏃‍♂️ 이번 달 운동</h3>
-                        <div className="text-3xl font-black text-green-500 flex items-baseline mt-2">
-                          {new Set(periodLogs.filter(l => l.category === '운동').map(l => l.date)).size}
-                          <span className="text-sm font-bold text-gray-400 ml-1">일</span>
-                        </div>
-                      </div>
-                      <div className="bg-white rounded-3xl p-5 shadow-sm border border-gray-100 flex-1 flex flex-col items-center justify-center">
-                        <h3 className="font-bold text-gray-800 mb-1 text-sm">🍺 이번 달 음주</h3>
-                        <div className="text-3xl font-black text-orange-500 flex items-baseline mt-2">
-                          {new Set(periodLogs.filter(l => l.isAlcohol).map(l => l.date)).size}
-                          <span className="text-sm font-bold text-gray-400 ml-1">일</span>
-                        </div>
-                        {alcoholAmountText(periodLogs) && <p className="text-[11px] font-bold text-orange-600 mt-1" data-month-alcohol>{alcoholAmountText(periodLogs).replace(' · ', '')}</p>}
-                      </div>
-                    </div>
-
-                    <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                      <h3 className="font-bold text-gray-800 mb-4">📅 음주 · 야식 캘린더</h3>
-                      <div className="grid grid-cols-7 gap-1.5 text-center mb-2">
-                        {['일','월','화','수','목','금','토'].map(w => (
-                          <span key={`wd-${w}`} className="text-[10px] font-bold text-gray-400">{w}</span>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-7 gap-1.5">
-                        {monthCalendarCells.map((dateStr, i) => {
-                          if (!dateStr) return <div key={`blank-${i}`} />;
-                          const hasAlc = periodLogs.some(l => l.date === dateStr && l.isAlcohol);
-                          const hasNight = periodLogs.some(l => l.date === dateStr && l.category === '야식');
-                          const d = parseDate(dateStr);
-                          return (
-                            <div key={dateStr} className={`aspect-square rounded-lg flex flex-col items-center justify-center text-[10px] ${hasAlc || hasNight ? 'bg-gray-50' : ''}`}>
-                              <span className="text-gray-400 font-medium">{d.getDate()}</span>
-                              <span className="flex gap-0.5 mt-0.5 leading-none">
-                                {hasAlc && <span title="음주">🍺</span>}
-                                {hasNight && <span title="야식">🌙</span>}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <div className="flex justify-center gap-4 mt-3 text-xs font-medium text-gray-500">
-                        <span className="flex items-center gap-1">🍺 음주</span>
-                        <span className="flex items-center gap-1">🌙 야식</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {bioTable && !bioTable.hasTable && renderBioTable()}
-
-                <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
-                  <h3 className="font-bold text-gray-800 mb-6 flex justify-between items-center">
-                    <span>📋 일별 평가등급 추이</span>
-                  </h3>
-                  {gradeChartDays.length === 0 ? (
-                    <div className="flex items-center justify-center h-40 text-gray-400 text-sm border-b-2 border-gray-100 pb-2 bg-gray-50/50 rounded-xl">데이터가 없습니다.</div>
-                  ) : (
-                    <div className="relative w-full pt-2">
-                      <div className="absolute top-2 left-0 right-0 h-40 pointer-events-none z-0">
-                        {['A','B','C','D','F'].map(g => (
-                          <div key={`grade-line-${g}`} className="absolute left-0 z-20 -translate-y-1/2" style={{top: `${100 - ((gradeRank[g] - 1) / 4) * 100}%`}}>
-                            <span className="text-[10px] text-gray-400 bg-white/90 px-1 rounded font-bold">{g}</span>
-                          </div>
-                        ))}
-                        <div className="absolute bottom-0 left-0 right-0 border-b-2 border-gray-100"></div>
-                      </div>
-
-                      <div className="overflow-x-auto no-scrollbar pb-8 relative z-10">
-                        <div className="flex items-end h-40 px-6 min-w-max relative">
-                          {gradeChartDays.map(dateStr => {
-                            const g = periodGrades.find(pg => pg.report_date === dateStr);
-                            const rank = g ? gradeRank[g.grade] : null;
-                            const topPos = rank ? 100 - ((rank - 1) / 4) * 100 : null;
-                            const d = parseDate(dateStr);
-                            const gapClass = statsMode === 'month' ? 'mx-3' : 'flex-1 mx-1';
-                            return (
-                              <div key={`grade-${dateStr}`} className={`flex flex-col items-center group relative h-full z-10 w-8 ${gapClass}`}>
-                                {rank && (
-                                  <div className="w-full flex justify-center items-start h-full relative">
-                                    <div className="opacity-0 group-hover:opacity-100 absolute bg-gray-800 text-white text-[11px] px-2 py-1 rounded whitespace-nowrap z-50 transition-opacity pointer-events-none shadow-md font-bold"
-                                         style={{ top: `calc(${topPos}% - 24px)`, left: '50%', transform: 'translateX(-50%)' }}>
-                                      {g.grade}등급
-                                    </div>
-                                    <div className={`absolute w-2.5 h-2.5 rounded-full shadow-sm ${getGradeColor(g.grade)}`} style={{top: `calc(${topPos}% - 5px)`}}></div>
-                                  </div>
-                                )}
-                                <span className="text-[10px] text-gray-500 mt-2 absolute -bottom-6 whitespace-nowrap font-medium">
-                                  {statsMode === 'month' ? `${d.getMonth()+1}/${d.getDate()}` : ['일','월','화','수','목','금','토'][d.getDay()]}
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
 
                   </>
                 )}

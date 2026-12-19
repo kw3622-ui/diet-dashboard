@@ -79,7 +79,12 @@ const log = (date, bio) => ({ date, rawInput: JSON.stringify({ biometrics: bio }
   assert.ok(!status.includes('혈압 트렌드') && !status.includes('체중 트렌드') && !status.includes('수면 시간 트렌드'), 'charts gone');
   assert.ok(!status.includes('data-exercise-balance') && !status.includes('운동 스탬프'), 'balance and stamps gone');
   assert.ok(status.includes('data-week-strip') && status.includes('data-day-alcohol') && status.includes('data-week-alcohol-free'));
-  assert.ok(status.includes('일별 평가등급 추이'));
+  assert.ok(!status.includes('일별 평가등급 추이') && !status.includes('🌙'), 'grade chart and late-night gone');
+  assert.ok(status.includes('data-strip-row="grade"') && status.includes('data-month-summary') && status.includes('data-month-calendar') && status.includes('data-grade-counts'));
+  const order = ['data-month-summary', '{bioTable?.hasTable && renderBioTable()}', 'data-week-strip', 'data-month-calendar', '{bioTable && !bioTable.hasTable && renderBioTable()}', '!periodGoalLoading && !periodGoal'].map(s => status.indexOf(s));
+  assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), 'order: summary, table, strip/calendar, goals last');
+  assert.ok(html.includes('const firstWeekday = (startD.getDay() + 6) % 7;'), 'calendar starts Monday');
+  assert.ok(html.includes("['F', 'D', 'C', 'B', 'A'][Math.round("), 'average grade');
   const workout = html.slice(html.indexOf("{activeTab === 'workout' && !workoutSession && ("), html.indexOf("{activeTab === 'workout' && !workoutSession && (") + 400);
   assert.ok(workout.includes('data-exercise-balance'), 'balance in workout tab');
   assert.ok(html.includes("} else if (activeTab === 'workout') {\n          fetchExerciseBalance();"));
