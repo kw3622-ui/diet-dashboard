@@ -400,7 +400,7 @@
     const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.9.5';
+    const APP_VERSION = '0.9.7';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -794,6 +794,7 @@
           const list = history.get(entry.key) || [];
           list.push({
             date, time: String(log?.log_time || ''), location,
+            text: item.sets.map(formatExerciseSet).filter(Boolean).join(' / '), // ★ v0.9.6 설명 창의 지난 기록
             sets: item.sets.map(s => ({ weight: s.weight ?? null, reps: s.reps ?? null, seconds: s.seconds ?? null, ...(s.target ? { target: s.target } : {}), ...(s.plan ? { plan: s.plan } : {}) })),
             // ★ v0.5.5 무게 올리기 판단용: 탭 기록인지, 평가, 실패 세트, 계획 세트 수
             coach: log?.exercise_meta?.detailSource === 'coach', rating: log?.exercise_meta?.session?.rating || null,
@@ -813,16 +814,20 @@
       if (['machine', 'cable', 'smith'].includes(entry.equipment)) return list.find(h => h.location === location) || list[0];
       return list[0];
     };
-    // ★ 미리 채울 세트: 무게·횟수는 가장 최근 기록, 세트 수는 그 종목 최근 3번 중 가장 많이 한 수.
-    // 몇 세트만 한 날이 가장 최근이어도 다음 기본 세트 수가 줄지 않게 한다. 모자란 세트는 최근 기록의 마지막 세트로 채운다.
+    // ★ 미리 채울 세트: 가장 최근 기록 그대로. 계획보다 덜 한 날(plannedSets)이었을 때만 모자란 세트를 채운다.
+    // ★ v0.9.6 마지막 세트를 복사하지 않고, 최근 3번 중 세트가 가장 많았던 날의 같은 순서 세트를 쓴다(1회로 끝낸 세트가 반복되던 버그).
     const PLANNED_SET_LOOKBACK = 3;
     const plannedSetsFrom = (history, entry, location) => {
       const last = pickLastSets(history, entry, location);
       if (!last || !last.sets.length) return last;
       const list = history?.get(entry?.key) || [];
-      const target = Math.max(last.sets.length, ...list.slice(0, PLANNED_SET_LOOKBACK).map(h => h.sets.length));
       const sets = last.sets.map(nextGoalSet);
-      while (sets.length < target) sets.push({ ...sets[last.sets.length - 1] });
+      if (last.plannedSets != null && last.plannedSets > sets.length) {
+        // 머신·케이블·스미스는 장소마다 무게가 달라 같은 장소 기록끼리만 본다.
+        const pool = ['machine', 'cable', 'smith'].includes(entry.equipment) ? list.filter(h => h.location === last.location) : list;
+        const longest = pool.slice(0, PLANNED_SET_LOOKBACK).reduce((a, b) => b.sets.length > a.sets.length ? b : a, last);
+        sets.push(...longest.sets.slice(sets.length, last.plannedSets).map(nextGoalSet));
+      }
       return { ...last, sets };
     };
     const emptySet = () => ({ weight: null, reps: null, seconds: null, done: false, failed: false });
@@ -1994,8 +1999,19 @@
 
     // 건강식품 기록 아래: 포장 표시 기능성, 궁합 목록, 접어 둔 AI 참고.
     // ★ v0.5.1 종목 설명 창: 부위·장비, 시작/끝 자세 그림(1초마다 번갈아), 하는 법, 조심할 점, 쉬운/어려운 버전
-    function ExerciseInfoSheet({ entry, library, onClose }) {
+    function ExerciseInfoSheet({ entry, library, index, loadRecords, onClose }) {
       const [frame, setFrame] = useState(0);
+      // ★ v0.9.6 지난 기록 최근 5번(null이면 불러오는 중, false면 실패)
+      const [past, setPast] = useState(null);
+      useEffect(() => {
+        if (!entry || !loadRecords) return undefined;
+        let alive = true;
+        setPast(null);
+        const ownIndex = new Map([...(index || []), [normalizeExerciseKey(entry.name), entry]]); // 직접 추가한 종목도 찾게
+        loadRecords().then(logs => { if (alive) setPast((exerciseSetHistory(logs, ownIndex).get(entry.key) || []).slice(0, 5)); })
+          .catch(() => { if (alive) setPast(false); });
+        return () => { alive = false; };
+      }, [entry?.key]);
       const [imageFailed, setImageFailed] = useState(false);
       useEffect(() => {
         setFrame(0); setImageFailed(false);
@@ -2018,6 +2034,20 @@
               {equipment && <span className="text-[11px] font-bold px-2 py-1 rounded-lg bg-gray-100 text-gray-600">{equipment}</span>}
               {parts.map(p => <span key={p} className="text-[11px] font-bold px-2 py-1 rounded-lg bg-green-50 text-green-700">{p}</span>)}
             </div>
+            {loadRecords && (
+              <div className="bg-green-50 rounded-2xl p-3 mb-3" data-exercise-past>
+                <h3 className="text-xs font-bold text-green-800 mb-1.5">지난 기록</h3>
+                {past === null ? <p className="text-xs text-gray-500">불러오는 중이에요.</p>
+                  : past === false ? <p className="text-xs text-gray-500">기록을 불러오지 못했어요.</p>
+                  : !past.length ? <p className="text-xs text-gray-500">아직 세트 기록이 없어요.</p>
+                  : past.map((h, i) => (
+                    <div key={i} className="flex gap-2 text-xs py-1 leading-snug">
+                      <span className="shrink-0 w-[4.75rem] text-gray-500">{h.date.slice(0, 4) !== String(new Date().getFullYear()) ? h.date.slice(2, 4) + '/' : ''}{Number(h.date.slice(5, 7))}/{Number(h.date.slice(8, 10))} {WORKOUT_PLACE_LABELS[h.location] || ''}</span>
+                      <span className="min-w-0 font-bold text-gray-800 break-keep">{h.text || '-'}</span>
+                    </div>
+                  ))}
+              </div>
+            )}
             {entry.image && !imageFailed && (
               <figure className="mb-3">
                 <img src={`${library?.imageBase || ''}${entry.image}/${frame}.jpg`} alt={`${entry.name} ${frame === 0 ? '시작' : '끝'} 자세`}
@@ -2220,11 +2250,43 @@
       return now.getHours() >= (INTAKE_SLOT_END_HOUR[slot] ?? 24);
     }
 
+    // ★ v0.9.7 평소 먹는 시각: 그 시간대를 체크한 최근 14일의 중간값(하루는 한 번으로). 3일이 안 되면 시간대 기본 시각.
+    const intakeMinutes = (t) => { const [h, m] = String(t || '').split(':').map(Number); return Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : null; };
+    const intakeMedian = (list) => { const s = [...list].sort((a, b) => a - b); return s[Math.floor((s.length - 1) / 2)]; };
+    const INTAKE_USUAL_DAYS = 14;
+    function intakeUsualTime(checks, slot, date) {
+      const byDate = {};
+      Object.values(checks || {}).forEach(c => {
+        if (c.slot !== slot || c.check_date === date) return;
+        let m = intakeMinutes(c.taken_time);
+        if (m == null) return;
+        if (slot === 'bedtime' && m < 300) m += 1440; // 자정을 넘긴 시각은 늦은 밤으로 본다
+        (byDate[c.check_date] = byDate[c.check_date] || []).push(m);
+      });
+      const days = Object.keys(byDate).sort().slice(-INTAKE_USUAL_DAYS);
+      if (days.length < 3) return { time: INTAKE_SLOTS.find(s => s.key === slot)?.time || '08:00', known: false };
+      const m = intakeMedian(days.map(d => intakeMedian(byDate[d]))) % 1440;
+      return { time: `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`, known: true };
+    }
+    // 시각 칸을 바꿀 때 함께 바꿀 줄: 가장 많은 시각에서 5분 안쪽인 것만(따로 고친 줄은 그대로).
+    function intakeSameTimeRows(rows, timeOf) {
+      const list = rows.map(row => ({ row, m: intakeMinutes(timeOf(row)) })).filter(x => x.m != null);
+      if (!list.length) return { time: null, rows: [] };
+      const count = (m) => list.filter(x => Math.abs(x.m - m) <= 5).length;
+      const base = list.reduce((a, b) => count(b.m) > count(a.m) ? b : a);
+      return { time: timeOf(base.row), rows: list.filter(x => Math.abs(x.m - base.m) <= 5).map(x => x.row) };
+    }
+
     // 홈 💊 복용 버튼: 오늘 체크 목록
-    // ★ v0.4.8 시간대별 묶음. 체크는 늘 "지금"(지난 날짜는 시간대 기본 시각)으로 하고,
-    // 체크한 직후 아래 알림에서 시각을 바로 고친다. 체크한 줄을 누르면 시각 바꾸기·이 시간대 모두·체크 취소 메뉴.
+    // ★ v0.9.7 시간대마다 시각 칸 하나. 체크는 그 시각으로(제때는 지금, 늦었거나 지난 날짜는 평소 시각).
+    // 시각 칸을 바꾸면 이미 체크한 것도 함께 바뀐다. 체크한 줄을 누르면 그 줄만 시각 바꾸기·체크 취소.
     function IntakeSheet({ items, checks, date, isToday, dayLogs, adherence, showAck, onAck, onCheck, onUncheck, onRetime, onOpenManager, onRecordOther, onClose }) {
-      const [toast, setToast] = useState(null); // { slot, targets, time, late, editing, editTime }
+      const [toast, setToast] = useState(null); // { slot, targets, time }
+      const [slotPick, setSlotPick] = useState({}); // 시간대별로 고른 시각 { slot: 'now' | 'HH:MM' }
+      const [pickerSlot, setPickerSlot] = useState(null); // 시각 고르기를 펼친 시간대
+      const [pickerTime, setPickerTime] = useState('');
+      const [checkedHere, setCheckedHere] = useState([]); // 이 창을 연 뒤 시각 칸으로 체크한 줄
+      const rowKey = ({ item, slot }) => item.id + '|' + slot;
       const [menuKey, setMenuKey] = useState(null);
       const [menuEdit, setMenuEdit] = useState(null); // 메뉴에서 고르는 시각
       const toastTimer = useRef(null);
@@ -2243,19 +2305,43 @@
       const showToast = (next) => {
         clearTimeout(toastTimer.current);
         setToast(next);
-        // 늦게 체크한 경우는 사용자가 닫을 때까지 둔다. 제때 체크한 경우만 잠깐 보였다 사라진다.
-        if (next && !next.late) toastTimer.current = setTimeout(() => setToast(t => (t && !t.editing ? null : t)), 6000);
+        if (next) toastTimer.current = setTimeout(() => setToast(null), 8000);
       };
-      const check = async (targets, slot) => {
-        setMenuKey(null);
-        const time = await onCheck(targets);
+      // 시간대의 시각 칸: 고른 값 → 다 체크했으면 체크한 시각 → 제때면 지금 → 늦었으면 이미 체크한 시각이나 평소 시각
+      const slotTimeInfo = (g) => {
+        const usual = intakeUsualTime(checks, g.key, date);
+        const pick = slotPick[g.key];
+        const done = g.rows.filter(isChecked);
+        const same = intakeSameTimeRows(done, timeOf);
+        const usualLabel = usual.known ? '평소' : '기본';
+        const at = (time) => ({ usual, usualLabel, time, label: time === usual.time ? `${usualLabel} ${time}` : time });
+        const now = { usual, usualLabel, time: null, label: '지금' };
+        if (done.length === g.rows.length && same.time) return at(same.time);
+        if (pick) return pick === 'now' ? now : at(pick);
+        if (!isIntakeSlotPast(g.key, isToday)) return now;
+        return at(same.time || usual.time);
+      };
+      const check = async (targets, g) => {
+        setMenuKey(null); setPickerSlot(null);
+        const time = await onCheck(targets, slotTimeInfo(g).time || getCurrentTimeStr());
         if (!time) return;
-        showToast({ slot, targets, time, late: isIntakeSlotPast(slot, isToday), editing: false, editTime: time });
+        setCheckedHere(p => [...p, ...targets.map(rowKey)]);
+        showToast({ slot: g.key, targets, time });
       };
-      const applyToastTime = async () => {
-        if (!toast || !validTime(toast.editTime)) return;
-        await onRetime(toast.targets, toast.editTime);
-        showToast({ ...toast, time: toast.editTime, late: false, editing: false });
+      const undoCheck = async () => {
+        const targets = toast?.targets || [];
+        showToast(null);
+        setCheckedHere(p => p.filter(k => !targets.some(t => rowKey(t) === k)));
+        await Promise.all(targets.map(({ item, slot }) => onUncheck(item, slot)));
+      };
+      // 아직 남은 줄이 있으면 방금 이 창에서 체크한 것만, 다 체크했으면 그 시간대 전체에서 같은 시각인 줄을 바꾼다.
+      const pickSlotTime = async (g, pick) => {
+        const done = g.rows.filter(isChecked);
+        const pool = done.length === g.rows.length ? done : done.filter(r => checkedHere.includes(rowKey(r)));
+        const targets = intakeSameTimeRows(pool, timeOf).rows;
+        setSlotPick(p => ({ ...p, [g.key]: pick }));
+        setPickerSlot(null); showToast(null);
+        if (targets.length) await onRetime(targets, pick === 'now' ? getCurrentTimeStr() : pick);
       };
 
       const renderRow = (row) => {
@@ -2268,7 +2354,7 @@
         return (
           <div key={key} className={`rounded-2xl border transition ${checked ? 'bg-violet-50 border-violet-200' : 'bg-white border-gray-200'}`} data-intake-row>
             <button type="button" aria-label={`${item.name} ${intakeSlotLabel(slot)} ${checked ? '메뉴' : '체크'}`}
-              onClick={() => { if (checked) { setMenuKey(open ? null : key); setMenuEdit(time); } else check([row], slot); }}
+              onClick={() => { if (checked) { setMenuKey(open ? null : key); setMenuEdit(time); } else check([row], groups.find(g => g.key === slot)); }}
               className="w-full flex items-center gap-3 px-3 py-2.5 text-left active:scale-[0.99]">
               <span className={`w-6 h-6 rounded-full border-2 shrink-0 flex items-center justify-center text-xs font-bold ${checked ? 'bg-violet-500 border-violet-500 text-white' : 'border-violet-300'}`}>{checked ? '✓' : ''}</span>
               <span className="min-w-0 flex-1">
@@ -2287,15 +2373,10 @@
                   <input type="time" value={menuEdit || ''} onChange={e => setMenuEdit(e.target.value)} aria-label={`${item.name} ${intakeSlotLabel(slot)} 먹은 시각`}
                     className="w-[7.5rem] text-sm font-bold text-violet-800 bg-white border border-violet-200 rounded-lg px-2 py-1.5" />
                   <button type="button" disabled={!validTime(menuEdit) || menuEdit === time}
-                    onClick={async () => { await onRetime([row], menuEdit); setMenuKey(null); }}
-                    className="text-xs font-bold px-3 py-2 rounded-lg bg-violet-600 text-white disabled:opacity-40">시각 바꾸기</button>
+                    onClick={async () => { await onRetime([row], menuEdit); setCheckedHere(p => p.filter(k => k !== key)); setMenuKey(null); }}
+                    className="text-xs font-bold px-3 py-2 rounded-lg bg-violet-600 text-white disabled:opacity-40">이것만 바꾸기</button>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {groups.find(g => g.key === slot).rows.filter(r => isChecked(r) && r.item.id !== item.id).length > 0 && (
-                    <button type="button" disabled={!validTime(menuEdit)}
-                      onClick={async () => { await onRetime(groups.find(g => g.key === slot).rows.filter(isChecked), menuEdit); setMenuKey(null); }}
-                      className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-white border border-violet-200 text-violet-700 disabled:opacity-40">{intakeSlotLabel(slot)} 체크한 것 모두 {menuEdit || time}으로</button>
-                  )}
                   <button type="button" onClick={() => { setMenuKey(null); onUncheck(item, slot); }}
                     className="text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-500">체크 취소</button>
                 </div>
@@ -2312,7 +2393,7 @@
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="min-w-0">
                   <h2 className="text-lg font-bold text-gray-900">💊 {isToday ? '오늘' : `${Number(date.slice(5, 7))}/${Number(date.slice(8))}`} 복용</h2>
-                  <p className="text-xs text-gray-400 break-keep">누르면 {isToday ? '지금 시각으로' : '시간대 기본 시각으로'} 체크돼요. 체크한 것을 누르면 시각을 고칠 수 있어요.</p>
+                  <p className="text-xs text-gray-400 break-keep">🕗 시각으로 체크돼요. 시각을 바꾸면 체크한 것도 함께 바뀌어요.</p>
                   {adherence?.rate != null && (
                     <p className="text-[11px] font-bold text-violet-600 mt-0.5" data-intake-adherence>
                       최근 30일 복용률 {adherence.rate}%{adherence.medicine != null && adherence.supplement != null ? ` (약 ${adherence.medicine}% · 건강식품 ${adherence.supplement}%)` : ''}
@@ -2336,15 +2417,31 @@
                   {groups.map(g => {
                     const done = g.rows.filter(isChecked);
                     const left = g.rows.filter(r => !isChecked(r));
+                    const info = slotTimeInfo(g);
+                    const picking = pickerSlot === g.key;
                     return (
                       <div key={g.key} className="space-y-1.5" data-intake-group={g.key}>
                         <div className="flex items-center justify-between gap-2">
                           <p className="text-sm font-bold text-gray-700">{g.label} <span className="text-xs text-violet-600">{done.length}/{g.rows.length}</span></p>
-                          {left.length > 1 && (
-                            <button type="button" onClick={() => check(left, g.key)} aria-label={`${g.label} 모두 먹음`}
-                              className="text-xs font-bold px-3 py-1.5 rounded-lg bg-violet-600 text-white active:scale-95" data-intake-all>모두 먹음</button>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button type="button" aria-expanded={picking} aria-label={`${g.label} 먹은 시각 ${info.label}, 바꾸기`}
+                              onClick={() => { setMenuKey(null); setPickerTime(info.time || getCurrentTimeStr()); setPickerSlot(picking ? null : g.key); }}
+                              className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-white border border-violet-200 text-violet-700 whitespace-nowrap" data-intake-slot-time>🕗 {info.label} {picking ? '▴' : '▾'}</button>
+                            {left.length > 1 && (
+                              <button type="button" onClick={() => check(left, g)} aria-label={`${g.label} 모두 먹음`}
+                                className="text-xs font-bold px-3 py-1.5 rounded-lg bg-violet-600 text-white whitespace-nowrap active:scale-95" data-intake-all>모두 먹음</button>
+                            )}
+                          </div>
                         </div>
+                        {picking && (
+                          <div className="flex flex-wrap items-center gap-1.5 bg-violet-50 rounded-xl p-2" data-intake-time-picker>
+                            {isToday && <button type="button" onClick={() => pickSlotTime(g, 'now')} className="text-xs font-bold px-3 py-2 rounded-lg bg-white border border-violet-200 text-violet-700">지금</button>}
+                            <button type="button" onClick={() => pickSlotTime(g, info.usual.time)} className="text-xs font-bold px-3 py-2 rounded-lg bg-white border border-violet-200 text-violet-700">{info.usualLabel} {info.usual.time}</button>
+                            <input type="time" value={pickerTime} onChange={e => setPickerTime(e.target.value)} aria-label={`${g.label} 먹은 시각 직접 고르기`}
+                              className="w-[7.5rem] text-sm font-bold text-violet-800 bg-white border border-violet-200 rounded-lg px-2 py-1.5" />
+                            <button type="button" disabled={!validTime(pickerTime)} onClick={() => pickSlotTime(g, pickerTime)} className="text-xs font-bold px-3 py-2 rounded-lg bg-violet-600 text-white disabled:opacity-40">적용</button>
+                          </div>
+                        )}
                         {g.rows.map(renderRow)}
                       </div>
                     );
@@ -2362,25 +2459,10 @@
               </div>
             </div>
             {toast && (
-              <div className={`border-t px-4 py-3 pb-safe ${toast.late ? 'bg-amber-50 border-amber-200' : 'bg-gray-900 border-gray-900'}`} data-intake-toast>
-                {toast.editing ? (
-                  <div className="flex items-center gap-2">
-                    <span className={`text-xs font-bold ${toast.late ? 'text-amber-900' : 'text-white'}`}>{intakeSlotLabel(toast.slot)} {toast.targets.length}개 먹은 시각</span>
-                    <input type="time" value={toast.editTime} onChange={e => setToast({ ...toast, editTime: e.target.value })} aria-label="방금 체크한 것 먹은 시각"
-                      className="w-[7.5rem] text-sm font-bold text-violet-800 bg-white border border-violet-200 rounded-lg px-2 py-1" />
-                    <button type="button" onClick={applyToastTime} disabled={!validTime(toast.editTime)} className="text-xs font-bold px-3 py-1.5 rounded-lg bg-violet-600 text-white disabled:opacity-40">적용</button>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className={`text-xs font-bold break-keep ${toast.late ? 'text-amber-900' : 'text-white'}`}>✓ {intakeSlotLabel(toast.slot)} {toast.targets.length}개를 {toast.time}으로 체크했어요</p>
-                      {toast.late && <p className="text-[11px] text-amber-800 break-keep">실제로 드신 시각이 다르면 바꿔 주세요.</p>}
-                    </div>
-                    <button type="button" onClick={() => { clearTimeout(toastTimer.current); setToast({ ...toast, editing: true }); }}
-                      className={`shrink-0 text-xs font-bold px-3 py-1.5 rounded-lg ${toast.late ? 'bg-amber-500 text-white' : 'bg-white text-gray-900'}`}>시각 바꾸기</button>
-                    <button type="button" onClick={() => showToast(null)} aria-label="알림 닫기" className={`shrink-0 w-7 h-7 rounded-full text-xs font-bold ${toast.late ? 'text-amber-700' : 'text-gray-300'}`}>✕</button>
-                  </div>
-                )}
+              <div className="border-t px-4 py-3 pb-safe bg-gray-900 border-gray-900 flex items-center gap-2" data-intake-toast>
+                <p className="min-w-0 flex-1 text-xs font-bold text-white break-keep">✓ {intakeSlotLabel(toast.slot)} {toast.targets.length}개를 {toast.time}으로 체크했어요</p>
+                <button type="button" onClick={undoCheck} className="shrink-0 text-xs font-bold px-3 py-1.5 rounded-lg bg-white text-gray-900" data-intake-undo>되돌리기</button>
+                <button type="button" onClick={() => showToast(null)} aria-label="알림 닫기" className="shrink-0 w-7 h-7 rounded-full text-xs font-bold text-gray-300">✕</button>
               </div>
             )}
           </div>
@@ -7310,14 +7392,11 @@
         && intakeItems.some(i => i.kind === 'medicine' && isIntakeDue(i, currentDate))
         && intakeItems.some(i => i.kind === 'supplement' && isIntakeDue(i, currentDate));
 
-      // ★ v0.4.8 체크: 늘 지금 시각(지난 날짜는 시간대 기본 시각). 여러 줄을 한꺼번에 저장하고, 쓴 시각을 돌려준다.
-      const checkIntakeRows = async (targets) => {
-        const isToday = currentDate === formatDate(new Date());
+      // ★ v0.9.7 체크: 복용 창의 시각 칸에서 정한 시각으로. 여러 줄을 한꺼번에 저장하고, 쓴 시각을 돌려준다.
+      const checkIntakeRows = async (targets, time) => {
         const fresh = targets.filter(({ item, slot }) => !intakeChecks[intakeCheckKey(item.id, currentDate, slot)]);
         if (!fresh.length) return null;
-        const slotTime = (slot) => INTAKE_SLOTS.find(x => x.key === slot)?.time || '08:00';
-        const time = isToday ? getCurrentTimeStr() : slotTime(fresh[0].slot);
-        const rowsToSave = fresh.map(({ item, slot }) => ({ user_id: session.user.id, item_id: item.id, check_date: currentDate, slot, taken_time: isToday ? time : slotTime(slot) }));
+        const rowsToSave = fresh.map(({ item, slot }) => ({ user_id: session.user.id, item_id: item.id, check_date: currentDate, slot, taken_time: time }));
         const keys = rowsToSave.map(r => intakeCheckKey(r.item_id, r.check_date, r.slot));
         setIntakeChecks(p => ({ ...p, ...Object.fromEntries(rowsToSave.map((r, i) => [keys[i], r])) }));
         const { data, error } = await sb.from('intake_checks').upsert(rowsToSave, { onConflict: 'item_id,check_date,slot' }).select();
@@ -10066,14 +10145,17 @@
                         const future = dateStr > today;
                         // ★ v0.9.1 운동한 날은 연한 초록 칸, 칸마다 테두리, 오늘은 파란 테두리
                         return (
-                          <div key={dateStr} className={`relative h-[60px] rounded-lg border ${hasEx ? 'bg-green-100 border-green-200' : 'bg-white border-gray-200'} ${dateStr === today ? 'ring-2 ring-blue-400 ring-inset' : ''} ${future ? 'opacity-40' : ''}`} data-cal-day={dateStr} data-cal-ex={hasEx ? '1' : undefined}>
+                          <button type="button" key={dateStr} disabled={future} aria-label={`${d.getMonth() + 1}월 ${d.getDate()}일 기록 보기`}
+                            onClick={() => { setCurrentDate(dateStr); setActiveTab('home'); window.scrollTo(0, 0); }}
+                            className={`relative h-[60px] rounded-lg border active:scale-95 ${hasEx ? 'bg-green-100 border-green-200' : 'bg-white border-gray-200'} ${dateStr === today ? 'ring-2 ring-blue-400 ring-inset' : ''} ${future ? 'opacity-40' : ''}`} data-cal-day={dateStr} data-cal-ex={hasEx ? '1' : undefined}>
                             <span className={`absolute top-1 left-1.5 text-[11px] leading-none font-medium ${d.getDay() === 6 ? 'text-blue-500' : d.getDay() === 0 ? 'text-red-500' : hasEx ? 'text-green-800' : 'text-gray-400'}`}>{d.getDate()}</span>
                             {hasAlc && <span className="absolute top-[22px] left-1/2 -translate-x-1/2 px-1 rounded-md bg-orange-200 text-orange-900 text-[10px] font-bold leading-[16px] whitespace-nowrap" data-cal-alc>{bottles == null ? '술' : `${bottles}병`}</span>}
                                                         {g && <span className={`absolute bottom-1 right-1.5 text-xs leading-none font-black ${GRADE_TEXT_CLASS[g] || 'text-gray-500'}`}>{g}</span>}
-                          </div>
+                          </button>
                         );
                       })}
                     </div>
+                    <p className="text-[11px] text-gray-400 mt-2 text-center">날짜를 누르면 그날 기록으로 가요.</p>
                     {gradeLetters.length > 0 && (
                       <p className="border-t border-gray-100 mt-3 pt-2 text-[13px] text-gray-500 text-center" data-grade-counts>
                         {gradeCounts.map(({ g, n }, i) => <span key={g}>{i ? ' · ' : ''}<b className={GRADE_TEXT_CLASS[g]}>{g}</b> {n}일</span>)}
@@ -10324,7 +10406,7 @@
             </div>
           )}
 
-          {exerciseInfo && <ExerciseInfoSheet entry={exerciseInfo} library={exerciseLib?.library} onClose={() => setExerciseInfo(null)} />}
+          {exerciseInfo && <ExerciseInfoSheet entry={exerciseInfo} library={exerciseLib?.library} index={exerciseLib?.index} loadRecords={loadWorkoutRecords} onClose={() => setExerciseInfo(null)} />}
 
           {foodPhoto && (() => {
             const fl = logs.find(l => l.id === foodPhoto.id);

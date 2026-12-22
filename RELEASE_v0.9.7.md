@@ -10,5 +10,5 @@
 ## 검사
 - `node tests/intake-slot-time-v0.9.7.cjs`
 
-## 되돌리기
-- 시험판이라 운영(`index.html` v0.9.5)은 그대로. 앞 모양은 `index_v0.9.6.html`.
+## 운영 반영·되돌리기
+- 2026-12-22 v0.9.7로 운영 교체(v0.9.6 포함). 되돌리기: `index_rollback_pre_v0.9.7.html`(v0.9.5)을 `index.html`로, `version.json`을 0.9.5로.
