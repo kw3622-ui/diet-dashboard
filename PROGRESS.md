@@ -18,15 +18,21 @@
 - 아래 메뉴는 홈 · 습관 · 운동 · 현황 · 건강분석 5칸입니다(습관을 끈 사용자는 4칸).
 - 가족 회원 2명이 씁니다. 다른 회원(`6ed2e5f4…`)의 예전 운동 기록 19건은 부위 분류 전이라 손대지 않았습니다.
 
-## 새 대화 시작 메모 (2026-12-19, 대화 비우기 전 정리)
+## 새 대화 시작 메모 (2026-12-23, 대화 비우기 전 정리)
 
+- **AI 답변 개선(진행 중, 서버 v0.0.35부터)**
+  - 배경: 사용자가 "답이 매번 획일적이라 피드백을 안 보게 된다"고 함. 원인으로 본 것: AI가 지난 평가를 못 봄, 고정 모범 답안(`FEW_SHOT_EXAMPLE`), 매번 같은 점검표(`CORE_PRINCIPLES`), 할 말 없는 날도 꼭 평가.
+  - 한 것: 하루 평가만 지난 7일 기억 + 전용 원칙(`getDailyMemoryContext`·`DAILY_PRINCIPLES`·`handleDailyReport`). 검사 `tests/daily-memory-v0.0.35.cjs`. **실제 AI 답변은 아직 확인 못 함.**
+  - 다음: ① 사용자가 붙여 주는 실제 평가 글로 지시문 다듬기 ② 1주일쯤(12-30 무렵) 괜찮으면 식사별 평가(`handleAnalyze`류, `FEW_SHOT_EXAMPLE` 빼기)와 주간·월간(`handlePeriodReport`, "주제 3~4개" 고정 풀기)으로 넓히기 ③ 그 뒤 선택: 오래가는 "나에 대한 메모"(DB 필요, 고치고 지우는 화면 포함).
+  - 풀지 않을 것: 진단·치료·약 조언 금지, 없는 숫자 금지, 미기록 단정 금지, 음식 이름만으로 경고 금지.
+- **AI 모델 결정(2026-12-23)**: 제미니 무료를 계속 씀. 기본 `gemini-3.5-flash-lite`, 예비 `gemini-3.1-flash-lite`(둘 다 분당 15·하루 500, 최근 하루 최대 약 38). 상위 무료 모델(Helium·4 Hydrogen·3.8 Flash·3.6 Flash)은 분당 5·하루 20뿐이라 안 바꿈. 예비 모델은 빠르면 2027-05-07 종료 → 그 전에 교체. 메타 뮤즈·Groq 등은 검토 후 안 쓰기로 함.
 - **이어서 할 일**: v0.9.7 운영 화면 휴대폰 확인(복용 시각 칸, 세트 채우기, 종목 지난 기록, 현황판 표·줄표·캘린더, 운동 탭 부위별 운동 균형).
 - **작업 순서(굳어진 방식)**: 운영 `index.html`을 복사해 `index_vX.Y.Z.html` 시험판 → 스크래치 패치 스크립트(CRLF 맞춤, 정확히 1곳 바꾸기)로 수정 → `node .claude/tools/check-jsx.cjs index_vX.Y.Z.html`(JSX 검사, gitignore, babel 설치됨) → 새 검사 `tests/기능-vX.Y.Z.cjs` 1개만 `| tail -5` → `RELEASE_vX.Y.Z.md`·이 파일 기록 → "커밋하고 push" → "운영까지 배포해주세요"면 운영을 `index_rollback_pre_vX.Y.Z.html`로 백업, 시험판을 `index.html`로, `version.json` 올림, `node tests/new-version-v0.8.3.cjs index.html` 확인 후 커밋·push.
 - **코드 위치(grep용 이름)**
   - 운동 화면: `function WorkoutSession`. 종목 한 줄 `pickRow`, 공통 찾기 칸 `renderSearchPanel({ exclude, onClose, action, showRemoved, note })`·`searchSectionsFor`, 추천대로 더 넣기 `recoAddParts`·`recoAddSearch`·`toggleRecoExtra`, 평가 카드 빠진 종목 거르기 `gone`.
   - 습관: 여러 시간대 `slots`·`pickSlot`·`_slots`(시간대마다 한 줄 저장, `saveRoutine`에서 뺌), 이번 주 막대 `ROUTINE_BAR`·`data-routine-week`.
   - 사진 음식 이름표 `logs.food_labels`: 먹은 양 `eaten`(none·quarter·half·three·all), 직접 `amount {n, unit}`, 함께 먹은 사람 `people`(2~4), 나눠 먹음 `shared`(`guessFoodShared`·`foodIsShared`·`withShared`, 나눠 먹으면 내 몫 기준).
-  - 서버 `diet-ai_v0.0.34.ts`: `getConfirmedFoodContext`·`getFoodLabelContext`·`getFoodPeopleNote`·`foodLineText`.
+  - 서버 `diet-ai_v0.0.35.ts`: `getConfirmedFoodContext`·`getFoodLabelContext`·`getFoodPeopleNote`·`foodLineText`.
 - **아직 확인 못 한 것**: 사진 식단 분석이 v0.0.32 뒤로 충분히 길어졌는지, 폰에서 "직접" 숫자 칸에 숫자 자판이 뜨는지, 운동 평가 카드에 뺀 종목이 보이던 문제(원인 못 찾음, v0.8.7에서 거르기만 추가)가 다시 생기는지.
 - **정리 권장**: `private/2024년(종합)-비밀번호제거.PDF`(건강검진 PDF, gitignore됨)는 다 썼으면 지우기.
 
