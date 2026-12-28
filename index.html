@@ -377,7 +377,10 @@
     const foodIsShared = (x) => typeof x?.shared === 'boolean' ? x.shared : guessFoodShared(x?.name);
     const foodPeopleText = (people) => people >= 4 ? '4명 이상' : people + '명';
     // ★ v0.8.5 먹은 양 직접: 숫자 + 단위(고르기만, 직접 쓰지 않음). 서버 v0.0.32와 같은 단위 목록.
-    const FOOD_AMOUNT_UNITS = ['병', '캔', '잔', '컵', 'ml', '개', '그릇', '공기', '숟갈', '조각', 'g'];
+    // ★ v0.9.9 접시·줄·장·인분·국그릇·큰그릇 추가(서버 v0.0.37부터 받음). '그릇'은 예전 기록에만 남는다.
+    const FOOD_AMOUNT_UNITS = ['개', '조각', '접시', '공기', '국그릇', '큰그릇', '그릇', '숟갈', '인분', '줄', '장', '병', '캔', '잔', '컵', 'ml', 'g'];
+    const FOOD_UNIT_LABEL = { 공기: '공기(밥그릇)', 큰그릇: '큰 그릇(뚝배기·대접)' };
+    const foodUnitShort = (u) => u === '큰그릇' ? '큰 그릇' : u;
     const parseFoodAmountNumber = (text) => {
       const s = String(text ?? '').trim().replace(',', '.');
       if (!/^\d{1,4}(\.\d{1,2})?$/.test(s)) return null;
@@ -388,25 +391,109 @@
       const n = parseFoodAmountNumber(a?.n);
       return n != null && FOOD_AMOUNT_UNITS.includes(a?.unit) ? { n, unit: a.unit } : null;
     };
-    const foodAmountText = (a) => { const c = cleanFoodAmount(a); return c ? c.n + c.unit : ''; };
-    // 음식 이름으로 처음 고를 단위(바꿀 수 있음)
-    const guessFoodUnit = (name) => {
-      const s = String(name || '');
-      if (/맥주|소주|막걸리|와인|콜라|사이다|탄산|생수|물$/.test(s)) return '병';
-      if (/커피|아메리카노|라떼|차$|녹차|홍차/.test(s)) return '잔';
-      if (/우유|주스|두유|요구르트|음료/.test(s)) return 'ml';
-      return '그릇';
+    const foodAmountText = (a) => { const c = cleanFoodAmount(a); return !c ? '' : ['국그릇', '큰그릇'].includes(c.unit) ? `${foodUnitShort(c.unit)} ${c.n}개` : c.n + c.unit; };
+    // ★ v0.9.9 국물: 건더기와 따로 고른다. 안 고르면 모름.
+    const FOOD_BROTH = [['none', '안 먹음'], ['little', '조금'], ['half', '절반'], ['all', '다']];
+    const foodBrothText = (k) => { const f = FOOD_BROTH.find(([key]) => key === k); return f ? '국물 ' + f[1] : ''; };
+    const plainFoodName = (name) => String(name || '').replace(/\(.*$/, '').replace(/\s+/g, '');
+    const guessFoodBroth = (name) => {
+      const s = plainFoodName(name);
+      if (/탕수육|비빔|볶음|볶이|쫄면|짜장|사탕|설탕|라면땅/.test(s)) return false;
+      return /국밥|국수|찌개|전골|라면|라멘|우동|짬뽕|수제비|냉면|소바|샤브|훠궈|마라탕|청국장|수프|스프|국$|탕$|탕면|탕밥/.test(s);
     };
-    const foodLabelEatenText = (x) => foodAmountText(x?.amount) || foodEatenLabel(x?.eaten);
+    // ★ v0.9.9 음식 종류별로 먼저 보일 단위(맨 앞이 처음 단위). 위에서부터 처음 맞는 것. 어디에도 없으면 빈 배열 = 모든 단위.
+    const FOOD_UNIT_RULES = [
+      [/맥주|소주|막걸리|동동주|와인|위스키|하이볼|사케|청주|고량주|칵테일/, ['병', '잔', 'ml', '캔']],
+      [/콜라|사이다|탄산|에이드/, ['캔', '컵', 'ml']],
+      [/^물$|생수|보리차/, ['컵', 'ml', '병']],
+      [/커피|아메리카노|라떼|카푸치노|녹차|홍차|차$/, ['잔', '컵', 'ml']],
+      [/(우유|주스|두유|음료|스무디|쉐이크)$/, ['컵', 'ml', '잔']],
+      [/요구르트|요거트/, ['개', '컵', '숟갈']],
+      [/삼각김밥|주먹밥|초밥/, ['개', '접시']],
+      [/김밥/, ['줄', '개']],
+    ];
+    const FOOD_UNIT_RULES_DRY = [
+      [/비빔밥|덮밥|비빔|짜장|파스타|스파게티|쫄면|볶음면|볶음우동|볶음짬뽕/, ['큰그릇', '접시', '공기']],
+      [/밥|죽$|햇반|시리얼/, ['공기', '숟갈', '큰그릇']],
+      [/떡볶이/, ['접시', '인분', '개']],
+      [/샐러드/, ['접시', '큰그릇', '숟갈']],
+      [/탕수육|돈가스|돈까스|튀김|만두|강정|치킨|너겟|꼬치|핫도그|순대|떡갈비/, ['개', '접시', '조각']],
+      [/식빵|토스트/, ['장', '조각', '개']],
+      [/피자|케이크|케익|파이/, ['조각', '개', '접시']],
+      [/버거|샌드위치|빵|쿠키|도넛|와플|호떡/, ['개', '조각']],
+      [/부침|빈대떡|전$/, ['조각', '장', '접시']],
+      [/떡/, ['개', '조각', '접시']],
+      [/생선|고등어|갈치|삼치|연어|조기|굴비/, ['조각', '접시', 'g']],
+      [/삼겹|목살|갈비|고기|제육|스테이크|보쌈|족발|수육|육회|회$/, ['인분', '조각', 'g']],
+      [/치즈|김$/, ['장', '조각', 'g']],
+      [/두부|계란말이|달걀말이/, ['조각', '접시', '숟갈']],
+      [/김치|깍두기|나물|무침|볶음|조림|장아찌|잡채|겉절이|젓갈|찜$/, ['접시', '숟갈', '조각']],
+      [/수박|멜론|파인애플/, ['조각', '접시']],
+      [/사과|귤|바나나|달걀|계란|감자|고구마|토마토|딸기|포도|복숭아|참외|키위|오렌지|옥수수|견과|아몬드|땅콩|호두|과자|초콜릿|소시지|배$|감$|밤$/, ['개', '조각', '접시']],
+    ];
+    const FOOD_UNIT_MEMORY_KEY = 'foodUnitMemory';
+    const foodUnitsFor = (name, memory) => {
+      const s = plainFoodName(name);
+      const pick = (rules) => rules.find(([re]) => re.test(s))?.[1];
+      let units = pick(FOOD_UNIT_RULES);
+      if (!units && guessFoodBroth(s)) units = /국밥|면$|라멘|국수|우동|짬뽕|수제비|소바|탕/.test(s) ? ['큰그릇', '국그릇', '숟갈'] : ['국그릇', '큰그릇', '숟갈'];
+      units = units || pick(FOOD_UNIT_RULES_DRY) || [];
+      const last = memory?.[s];
+      return FOOD_AMOUNT_UNITS.includes(last) && last !== '그릇' ? [last, ...units.filter(u => u !== last)] : units;
+    };
+    // 이 음식에 마지막으로 쓴 단위를 기억(최근 100개). 새로 적은 것이 뒤로 가게 다시 넣는다.
+    const rememberFoodUnits = (memory, items) => {
+      const next = { ...(memory || {}) };
+      (items || []).forEach(x => {
+        const key = plainFoodName(x?.name), a = cleanFoodAmount(x?.amount);
+        if (key && a) { delete next[key]; next[key] = a.unit; }
+      });
+      return Object.fromEntries(Object.entries(next).slice(-100));
+    };
+    const foodUnitStep = (u) => ['ml', 'g'].includes(u) ? 50 : ['개', '조각', '숟갈', '장'].includes(u) ? 1 : 0.5;
+    const foodUnitStart = (u) => ['ml', 'g'].includes(u) ? 100 : 1;
+    // −/+ 한 번. 0 이하가 되면 고르지 않은 것으로.
+    const stepFoodAmount = (amount, unit, dir) => {
+      const n = parseFoodAmountNumber(amount?.n);
+      if (n == null) return dir > 0 ? { n: foodUnitStart(unit), unit } : null;
+      const next = Math.round((n + dir * foodUnitStep(unit)) * 100) / 100;
+      return next <= 0 ? null : { n: Math.min(2000, next), unit };
+    };
+    // 단위를 바꿀 때: ml·g과 나머지는 크기가 달라 숫자를 처음 값으로 되돌린다.
+    const switchFoodUnit = (amount, unit) => {
+      const n = parseFoodAmountNumber(amount?.n), big = (u) => ['ml', 'g'].includes(u);
+      return { n: n != null && big(amount.unit) === big(unit) ? n : foodUnitStart(unit), unit };
+    };
+    const foodLabelEatenText = (x) => [foodAmountText(x?.amount) || foodEatenLabel(x?.eaten), foodBrothText(x?.broth)].filter(Boolean).join(' · ');
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.9.7';
+    const APP_VERSION = '0.9.9';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
       for (let i = 0; i < 3; i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); }
       return false;
     };
+    // ★ v0.9.8 홈 알림: 어제 평가, 이번 주·이번 달 목표. seen은 기기에 기억한 값 { popEval, popWeek, popMonth, skipEval }.
+    const homeAlertsDue = (alerts, seen) => {
+      const due = {};
+      if (alerts?.evalDate && seen?.skipEval !== alerts.evalDate) due.eval = alerts.evalDate;
+      if (alerts?.week) due.week = alerts.week;
+      if (alerts?.month) due.month = alerts.month;
+      return due;
+    };
+    // 팝업에는 아직 팝업으로 알린 적 없는 것만(평가는 날마다, 목표는 그 주·그 달에 한 번).
+    const homeAlertsPopup = (due, seen) => {
+      const pop = {};
+      if (due.eval && seen?.popEval !== due.eval) pop.eval = due.eval;
+      if (due.week && seen?.popWeek !== due.week.start) pop.week = due.week;
+      if (due.month && seen?.popMonth !== due.month.start) pop.month = due.month;
+      return Object.keys(pop).length ? pop : null;
+    };
+    const markHomeAlertsShown = (seen, pop) => ({ ...(seen || {}),
+      ...(pop?.eval ? { popEval: pop.eval } : {}), ...(pop?.week ? { popWeek: pop.week.start } : {}), ...(pop?.month ? { popMonth: pop.month.start } : {}) });
+    const homeGoalNames = (due) => [due.week ? '이번 주' : '', due.month ? `${Number(due.month.start.slice(5, 7))}월` : ''].filter(Boolean).join('·');
+    const homeDayText = (date) => `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
     // ★ v0.8.2 새 식사 사진은 평가 전에 음식 이름·먹은 양을 확인한다(수정·운동·생체·건강식품·사진 없는 것은 제외).
     const canConfirmFoods = (entry) => !!entry && !entry.isEdit && entry.payload?.type === 'image'
       && (entry.payload.base64Images || []).length > 0 && !entry.payload.confirmedLabels
@@ -4325,8 +4412,28 @@
         shiftRef.current = next; setShift(next);
       }, [sel, kb, vvTick, photo, cur?.box, items.length]);
       const setCur = (patch) => { setItems(list => list.map((x, i) => i === sel ? { ...x, ...patch } : x)); setDirty(true); };
-      const doneEditing = () => { setItems(list => list.filter(x => String(x.name || '').trim())); setSel(null); };
-      const cleaned = () => items.filter(x => String(x.name || '').trim()).map(({ _amountOpen, ...x }) => {
+      // ★ v0.9.9 먹은 양 단위: 음식 종류에 맞는 것만 먼저, 나머지는 ⋯
+      const [unitMemory] = useState(() => { try { return JSON.parse(localStorage.getItem(FOOD_UNIT_MEMORY_KEY) || '{}') || {}; } catch { return {}; } });
+      const [moreUnitsFor, setMoreUnitsFor] = useState(null); // ⋯를 펼친 음식 번호
+      const saveUnitMemory = (list) => { try { localStorage.setItem(FOOD_UNIT_MEMORY_KEY, JSON.stringify(rememberFoodUnits(unitMemory, list))); } catch { /* 기억 못 해도 동작 */ } };
+      const curUnits = cur ? foodUnitsFor(cur.name, unitMemory) : [];
+      const allUnits = FOOD_AMOUNT_UNITS.filter(u => u !== '그릇' || cur?.amount?.unit === '그릇');
+      const moreUnits = !curUnits.length || moreUnitsFor === sel;
+      const shownUnits = moreUnits ? [...curUnits, ...allUnits.filter(u => !curUnits.includes(u))]
+        : [...curUnits, ...(cur?.amount?.unit && !curUnits.includes(cur.amount.unit) ? [cur.amount.unit] : [])];
+      const stepUnit = cur?.amount?.unit || curUnits[0] || '개';
+      const setAmount = (amount) => setCur({ amount, eaten: amount ? null : cur.eaten });
+      const brothOn = cur ? (cur._broth ?? (Boolean(cur.broth) || guessFoodBroth(cur.name))) : false;
+      const nextIndex = sel == null ? -1 : items.findIndex((x, i) => i > sel && String(x.name || '').trim());
+      const goNext = () => {
+        const target = items[nextIndex];
+        const blank = !String(cur?.name || '').trim(); // 이름 없는 새 이름표는 빼고 넘어간다
+        if (blank) setItems(list => list.filter((_, i) => i !== sel));
+        if (target.photo !== photo && target.box) setPhoto(target.photo);
+        setMoreUnitsFor(null); setSel(blank ? nextIndex - 1 : nextIndex);
+      };
+      const doneEditing = () => { setMoreUnitsFor(null); setItems(list => list.filter(x => String(x.name || '').trim())); setSel(null); };
+      const cleaned = () => items.filter(x => String(x.name || '').trim()).map(({ _broth, ...x }) => {
         const amount = cleanFoodAmount(x.amount);
         const { amount: _a, ...rest } = x;
         return amount ? { ...rest, name: String(x.name).trim().slice(0, 30), eaten: null, amount } : { ...rest, name: String(x.name).trim().slice(0, 30) };
@@ -4343,13 +4450,14 @@
       const save = async (thenReanalyze) => {
         setSaving(true); setError('');
         const kept = cleaned();
+        saveUnitMemory(kept);
         try {
           const updated = await onSave(kept.map(({ _orig, ...x }) => withShared(x)), kept, people);
           onClose();
           if (thenReanalyze) onReanalyze(updated);
         } catch (e) { setError('저장하지 못했어요. ' + (e?.message || '')); setSaving(false); }
       };
-      const confirm = () => { setSaving(true); onConfirm(cleaned().map(({ _orig, ...x }) => withShared(x)), people); };
+      const confirm = () => { setSaving(true); const kept = cleaned(); saveUnitMemory(kept); onConfirm(kept.map(({ _orig, ...x }) => withShared(x)), people); };
       function withShared(x) { const { shared, ...rest } = x; return people > 1 ? { ...rest, shared: foodIsShared(x) } : rest; }
       const close = () => { if ((dirty || (confirmMode && !loading)) && !askClose) { setAskClose(true); return; } onClose(); };
       const guardClick = (e) => {
@@ -4431,40 +4539,104 @@
                       className={`h-9 rounded-xl text-sm font-bold border ${foodIsShared(cur) === v ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
                   </div>
                 )}
-                <p className="text-xs text-gray-500 mb-1.5">먹은 양 <span className="text-gray-400" data-food-eaten-hint>· {people > 1 ? (foodIsShared(cur) ? `내 몫(${foodPeopleText(people)} 중 1인분) 중 먹은 만큼` : '이 음식 중 먹은 만큼') : '사진 속 전체 중 내가 먹은 만큼'} (안 골라도 돼요)</span></p>
-                <div className="grid grid-cols-6 gap-1.5" data-food-eaten>
-                  {FOOD_EATEN.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ eaten: cur.eaten === k ? null : k, amount: null, _amountOpen: false })} aria-pressed={cur.eaten === k}
-                    className={`h-10 rounded-xl text-sm font-bold border ${cur.eaten === k ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
-                  {(() => { const on = Boolean(cur.amount || cur._amountOpen); return (
-                    <button type="button" data-food-amount-toggle aria-pressed={on}
-                      onClick={() => setCur(on ? { amount: null, _amountOpen: false } : { eaten: null, _amountOpen: true, amount: { n: '', unit: guessFoodUnit(cur.name) } })}
-                      className={`h-10 rounded-xl text-sm font-bold border ${on ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>직접</button>
-                  ); })()}
+                <p className="text-xs text-gray-500 mb-1.5">먹은 양{brothOn ? '(건더기·밥·면)' : ''} <span className="text-gray-400" data-food-eaten-hint>· {people > 1 ? (foodIsShared(cur) ? `내 몫(${foodPeopleText(people)} 중 1인분) 중` : '이 음식 중') : '사진 속 전체 중'} (안 골라도 돼요)</span></p>
+                <div className="grid grid-cols-5 gap-1.5" data-food-eaten>
+                  {FOOD_EATEN.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ eaten: cur.eaten === k ? null : k, amount: null })} aria-pressed={cur.eaten === k}
+                    className={`h-9 rounded-xl text-sm font-bold border ${cur.eaten === k ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
                 </div>
-                {(cur.amount || cur._amountOpen) && (
-                  <div className="mt-2 space-y-1.5" data-food-amount>
-                    <div className="flex items-center gap-2">
-                      <input value={cur.amount?.n ?? ''} inputMode="decimal" enterKeyHint="done" maxLength={7} placeholder="숫자" aria-label="먹은 양 숫자" data-food-amount-n
-                        onChange={e => setCur({ amount: { n: e.target.value.replace(/[^0-9.,]/g, ''), unit: cur.amount?.unit || guessFoodUnit(cur.name) } })}
-                        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
-                        className={`w-24 h-10 rounded-xl border px-3 text-base font-bold text-gray-800 ${cur.amount?.n && parseFoodAmountNumber(cur.amount.n) == null ? 'border-red-300' : 'border-gray-200'}`} />
-                      <span className="text-sm font-bold text-gray-700">{cur.amount?.unit || ''}</span>
-                      {cur.amount?.n && parseFoodAmountNumber(cur.amount.n) == null && <span className="text-[11px] text-red-500">0보다 크고 2000 이하로</span>}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5" data-food-amount-units>
-                      {FOOD_AMOUNT_UNITS.map(u => <button key={u} type="button" onClick={() => setCur({ amount: { n: cur.amount?.n ?? '', unit: u } })} aria-pressed={cur.amount?.unit === u}
-                        className={`px-2.5 h-8 rounded-lg text-xs font-bold border ${cur.amount?.unit === u ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-600 border-gray-200'}`}>{u}</button>)}
-                    </div>
+                <div className="flex items-start gap-2 mt-2" data-food-amount>
+                  <div className={`shrink-0 flex items-center h-9 rounded-xl border ${cur.amount ? 'border-emerald-500' : 'border-gray-200'}`}>
+                    <button type="button" aria-label="줄이기" disabled={!cur.amount} onClick={() => setAmount(stepFoodAmount(cur.amount, stepUnit, -1))} data-food-amount-minus className="w-9 h-full text-lg font-bold text-gray-600 disabled:opacity-30">−</button>
+                    <input value={cur.amount?.n ?? ''} inputMode="decimal" enterKeyHint="done" maxLength={7} placeholder="–" aria-label="먹은 양 숫자" data-food-amount-n
+                      onChange={e => { const n = e.target.value.replace(/[^0-9.,]/g, ''); setAmount(n ? { n, unit: stepUnit } : null); }} onFocus={e => e.currentTarget.select()}
+                      onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                      className={`w-11 h-full text-center text-base font-bold outline-none bg-transparent ${cur.amount && parseFoodAmountNumber(cur.amount.n) == null ? 'text-red-500' : 'text-gray-800'}`} />
+                    <button type="button" aria-label="늘리기" onClick={() => setAmount(stepFoodAmount(cur.amount, stepUnit, 1))} data-food-amount-plus className="w-9 h-full text-lg font-bold text-gray-600">+</button>
                   </div>
-                )}
+                  <div className="flex-1 min-w-0 flex flex-wrap gap-1.5 max-h-[7.5rem] overflow-y-auto" data-food-amount-units>
+                    {shownUnits.map(u => { const on = cur.amount?.unit === u; return <button key={u} type="button" onClick={() => setAmount(on ? null : switchFoodUnit(cur.amount, u))} aria-pressed={on}
+                      className={`px-2.5 h-9 rounded-xl text-xs font-bold border ${on ? 'bg-emerald-500 text-white border-emerald-500' : 'bg-white text-gray-600 border-gray-200'}`}>{moreUnits && FOOD_UNIT_LABEL[u] || foodUnitShort(u)}</button>; })}
+                    {!moreUnits && <button type="button" aria-label="다른 단위 더보기" onClick={() => setMoreUnitsFor(sel)} data-food-units-more className="px-2.5 h-9 rounded-xl text-xs font-bold border border-dashed border-gray-300 text-gray-500">⋯</button>}
+                  </div>
+                </div>
+                {cur.amount && parseFoodAmountNumber(cur.amount.n) == null && <p className="text-[11px] text-red-500 mt-1">0보다 크고 2000 이하로 적어 주세요</p>}
+                {brothOn ? (
+                  <div className="flex items-center gap-1.5 mt-2" data-food-broth>
+                    <span className="shrink-0 text-xs font-bold text-gray-600 w-12">🥣 국물</span>
+                    {FOOD_BROTH.map(([k, label]) => <button key={k} type="button" onClick={() => setCur({ broth: cur.broth === k ? null : k })} aria-pressed={cur.broth === k}
+                      className={`flex-1 h-9 rounded-xl text-xs font-bold border ${cur.broth === k ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-gray-600 border-gray-200'}`}>{label}</button>)}
+                    <button type="button" aria-label="국물 없는 음식" onClick={() => setCur({ broth: null, _broth: false })} data-food-broth-off className="shrink-0 w-8 h-9 text-xs text-gray-400">✕</button>
+                  </div>
+                ) : <button type="button" onClick={() => setCur({ _broth: true })} data-food-broth-on className="mt-1.5 text-[11px] font-bold text-gray-400 underline">🥣 국물 있는 음식이에요</button>}
               </div>
               <div className="flex gap-2">
-                <button type="button" onClick={() => { setItems(list => list.filter((_, i) => i !== sel)); setSel(null); setDirty(true); }} data-food-label-remove className="px-4 h-11 rounded-xl bg-gray-100 text-sm font-bold text-gray-600">빼기</button>
-                <button type="button" onClick={doneEditing} data-food-label-done className="flex-1 h-11 rounded-xl bg-gray-900 text-white text-sm font-bold">확인</button>
+                <button type="button" onClick={() => { setMoreUnitsFor(null); setItems(list => list.filter((_, i) => i !== sel)); setSel(null); setDirty(true); }} data-food-label-remove className="px-4 h-11 rounded-xl bg-gray-100 text-sm font-bold text-gray-600">빼기</button>
+                <button type="button" onClick={doneEditing} data-food-label-done className={`h-11 rounded-xl text-sm font-bold ${nextIndex >= 0 ? 'px-5 bg-gray-100 text-gray-700' : 'flex-1 bg-gray-900 text-white'}`}>확인</button>
+                {nextIndex >= 0 && <button type="button" onClick={goNext} data-food-label-next className="flex-1 min-w-0 h-11 px-3 rounded-xl bg-gray-900 text-white text-sm font-bold truncate">다음 · {items[nextIndex].name} ›</button>}
               </div>
             </div>
           )}
         </div>, document.body);
+    }
+
+    // ★ v0.9.8 홈 맨 위 알림 카드. 처음 한 번은 HomeAlertsPopup으로 알리고 그 뒤에는 이 카드만 남는다.
+    function HomeAlertsCard({ due, result, gradeColor, busy, onEval, onSkipEval, onGoal, onSkipGoals, onCloseResult, onOpenDay }) {
+      const small = 'shrink-0 text-xs font-bold px-3 h-9 rounded-xl disabled:opacity-50';
+      const goals = homeGoalNames(due);
+      if (!due.eval && !goals && !result) return null;
+      return (
+        <div className="bg-white rounded-3xl p-4 shadow-sm border border-indigo-100 space-y-3" data-home-alerts>
+          {result && (
+            <div data-home-alert-result>
+              <div className="flex gap-3 items-start">
+                <div className={`w-12 h-12 rounded-xl flex items-center justify-center text-xl font-black text-white shrink-0 ${gradeColor(result.grade)}`}>{result.grade}</div>
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-bold text-gray-800">🌙 어제({homeDayText(result.date)}) 평가</p>
+                  <p className="text-sm text-gray-600 leading-snug whitespace-pre-wrap mt-1">{result.comment}</p>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 mt-2">
+                <button type="button" onClick={() => onOpenDay(result.date)} className={`${small} bg-gray-100 text-gray-600`}>그날 기록 보기</button>
+                <button type="button" onClick={onCloseResult} className={`${small} bg-indigo-50 text-indigo-600`}>확인했어요</button>
+              </div>
+            </div>
+          )}
+          {due.eval && (
+            <div className="flex items-center gap-2" data-home-alert-eval>
+              <p className="flex-1 min-w-0 text-xs font-bold text-gray-700 break-keep">🌙 어제({homeDayText(due.eval)}) 평가를 아직 안 받았어요</p>
+              <button type="button" disabled={busy} onClick={() => onEval(due.eval)} className={`${small} bg-indigo-500 text-white`}>평가받기</button>
+              <button type="button" onClick={() => onSkipEval(due.eval)} className={`${small} bg-gray-100 text-gray-500`}>넘기기</button>
+            </div>
+          )}
+          {goals && (
+            <div className="flex flex-wrap items-center justify-end gap-2" data-home-alert-goal>
+              <p className="flex-1 min-w-[8rem] text-xs font-bold text-gray-700 break-keep">🎯 {goals} 목표가 없어요</p>
+              {due.week && <button type="button" disabled={busy} onClick={() => onGoal('week', due.week)} className={`${small} bg-blue-50 text-blue-600`}>{due.month ? '주간 정하기' : '정하기'}</button>}
+              {due.month && <button type="button" disabled={busy} onClick={() => onGoal('month', due.month)} className={`${small} bg-blue-50 text-blue-600`}>{due.week ? '월간 정하기' : '정하기'}</button>}
+              <button type="button" disabled={busy} onClick={onSkipGoals} className={`${small} bg-gray-100 text-gray-500`}>{due.week && due.month ? '둘 다 안 함' : '안 함'}</button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    function HomeAlertsPopup({ pop, onEval, onGoal, onClose }) {
+      const row = 'w-full flex items-center justify-between gap-3 rounded-2xl p-4 text-left';
+      return (
+        <div className="fixed inset-0 z-[117] bg-black/55 flex items-center justify-center p-5" onClick={onClose} data-home-alerts-popup role="dialog" aria-label="오늘의 알림">
+          <div className="bg-white w-full max-w-sm rounded-3xl shadow-2xl p-5 space-y-3" onClick={e => e.stopPropagation()}>
+            <h2 className="text-lg font-bold text-gray-900">오늘도 시작해 볼까요?</h2>
+            {pop.eval && <button type="button" onClick={() => onEval(pop.eval)} className={`${row} bg-indigo-50`}>
+              <span className="text-sm font-bold text-gray-800 break-keep">🌙 어제({homeDayText(pop.eval)}) 평가를 아직 안 받았어요</span><span className="shrink-0 text-sm font-bold text-indigo-600">평가받기 ›</span></button>}
+            {pop.week && <button type="button" onClick={() => onGoal('week', pop.week)} className={`${row} bg-blue-50`}>
+              <span className="text-sm font-bold text-gray-800 break-keep">🎯 이번 주 목표가 없어요</span><span className="shrink-0 text-sm font-bold text-blue-600">정하기 ›</span></button>}
+            {pop.month && <button type="button" onClick={() => onGoal('month', pop.month)} className={`${row} bg-blue-50`}>
+              <span className="text-sm font-bold text-gray-800 break-keep">🎯 {homeGoalNames({ month: pop.month })} 목표가 없어요</span><span className="shrink-0 text-sm font-bold text-blue-600">정하기 ›</span></button>}
+            <button type="button" onClick={onClose} className="w-full h-11 rounded-xl bg-gray-100 text-sm font-bold text-gray-600">나중에</button>
+            <p className="text-[11px] text-gray-400 text-center">닫아도 홈 맨 위에 남아 있어요</p>
+          </div>
+        </div>
+      );
     }
 
     function WorkoutBanner({ session, onOpen }) {
@@ -6649,7 +6821,13 @@
       const [periodGoalLoading, setPeriodGoalLoading] = useState(false);
       const [periodGoalSaving, setPeriodGoalSaving] = useState(false);
       const [isPeriodGoalOpen, setIsPeriodGoalOpen] = useState(false);
-      const periodGoalPromptedRef = useRef(new Set());
+      const [goalTarget, setGoalTarget] = useState(null); // ★ v0.9.8 홈 알림에서 연 목표 창 { mode, range }. 없으면 현황 탭의 기간
+      const [prevPeriodGoal, setPrevPeriodGoal] = useState(null); // ★ v0.9.8 미리 채울 지난 기간 목표
+      const [homeAlerts, setHomeAlerts] = useState(null); // ★ v0.9.8 { day, evalDate, week, month }
+      const [homeAlertSeen, setHomeAlertSeen] = useState({});
+      const [homeAlertPop, setHomeAlertPop] = useState(null);
+      const [yesterdayResult, setYesterdayResult] = useState(null);
+      const homeAlertDecidedRef = useRef(null); // 앱을 연 뒤 그날 팝업을 띄울지 정했는지
 
       const [isFetching, setIsFetching] = useState(true);
       const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -6897,10 +7075,10 @@
       const wakeLockRef = useRef(null);
 
       useEffect(() => {
-        if (draft.isOpen || feedbackPopupLog || isPeriodGoalOpen) document.body.style.overflow = 'hidden';
+        if (draft.isOpen || feedbackPopupLog || isPeriodGoalOpen || homeAlertPop) document.body.style.overflow = 'hidden';
         else document.body.style.overflow = 'unset';
         return () => { document.body.style.overflow = 'unset'; };
-      }, [draft.isOpen, feedbackPopupLog, isPeriodGoalOpen]);
+      }, [draft.isOpen, feedbackPopupLog, isPeriodGoalOpen, homeAlertPop]);
 
       const handleInputBlur = () => {
         setTimeout(() => window.scrollTo(window.scrollX, window.scrollY), 10);
@@ -7027,7 +7205,7 @@
           const range = statsMode === 'week' ? getWeekRange(currentDate) : getMonthRange(currentDate);
           setActiveRange(range);
           fetchPeriodLogs(range.start, range.end);
-          fetchPeriodGoal(range, statsMode, activeTab === 'status');
+          fetchPeriodGoal(range, statsMode);
           if (activeTab === 'status') { setPrevBioRows([]); setOpenBioWeek(null); fetchPrevBio(range, statsMode); }
         }
       }, [currentDate, activeTab, session, statsMode]);
@@ -7236,7 +7414,7 @@
         setPeriodGrades(grades || []);
       };
 
-      const fetchPeriodGoal = async (range, mode, shouldPrompt = false) => {
+      const fetchPeriodGoal = async (range, mode) => {
         if (!session || !range?.start) return;
         setPeriodGoalLoading(true);
         const { data, error } = await withAuthRetry(() => sb.from('period_goals').select('*')
@@ -7245,25 +7423,42 @@
           reportFatalError(error);
           setPeriodGoal(null);
         } else {
-          setPeriodGoal(data || null);
-          const key = `${mode}:${range.start}`;
-          const today = formatDate(new Date());
-          const isCurrentPeriod = today >= range.start && today <= range.end;
-          if (shouldPrompt && !data && isCurrentPeriod && !periodGoalPromptedRef.current.has(key)) {
-            periodGoalPromptedRef.current.add(key);
-            setIsPeriodGoalOpen(true);
-          }
+          setPeriodGoal(data || null); // ★ v0.9.8 목표가 없다는 안내는 홈 알림이 한다(현황 탭에서 창을 저절로 열지 않음)
         }
         setPeriodGoalLoading(false);
       };
 
+      // ★ v0.9.8 목표 창이 다루는 기간: 홈 알림에서 열었으면 그 기간, 아니면 현황 탭에서 보는 기간
+      const goalMode = goalTarget?.mode || statsMode;
+      const goalRange = goalTarget?.range || activeRange;
+      const goalDaysCount = goalRange.start && goalRange.end
+        ? Math.round((parseDate(goalRange.end) - parseDate(goalRange.start)) / 86400000) + 1 : 7;
+      // 아직 정하지 않은 기간이면 바로 앞서 정한 같은 종류의 목표를 불러와 미리 채운다. 못 읽으면 설정의 기본 목표.
+      const openPeriodGoal = async (target = null) => {
+        const mode = target?.mode || statsMode, range = target?.range || activeRange;
+        setPrevPeriodGoal(null);
+        if (target || periodGoal?.status !== 'active') {
+          try {
+            const { data } = await sb.from('period_goals').select('*').eq('period_type', mode).eq('status', 'active')
+              .lt('period_start', range.start).order('period_start', { ascending: false }).limit(1);
+            setPrevPeriodGoal(data?.[0] || null);
+          } catch (err) { /* 기본 목표로 채움 */ }
+        }
+        setGoalTarget(target); setIsPeriodGoalOpen(true);
+      };
+      const closePeriodGoal = () => { setIsPeriodGoalOpen(false); setGoalTarget(null); };
+      const finishPeriodGoal = (data) => {
+        if (!goalTarget) setPeriodGoal(data);
+        setHomeAlerts(a => a && a[data.period_type]?.start === data.period_start ? { ...a, [data.period_type]: null } : a);
+        closePeriodGoal();
+      };
+
       const periodGoalDefaults = () => {
-        const days = activeRange.start && activeRange.end
-          ? Math.round((parseDate(activeRange.end) - parseDate(activeRange.start)) / 86400000) + 1 : 7;
-        const monthlyFactor = statsMode === 'month' ? days / 7 : 1;
+        if (prevPeriodGoal) return prevPeriodGoal;
+        const monthlyFactor = goalMode === 'month' ? goalDaysCount / 7 : 1;
         return {
           exercise_target: profile?.goalExerciseWeekly ? Math.round(profile.goalExerciseWeekly * monthlyFactor) : '',
-          alcohol_free_target: profile?.goalAlcoholFreeWeekly ? Math.min(days, Math.round(profile.goalAlcoholFreeWeekly * monthlyFactor)) : '',
+          alcohol_free_target: profile?.goalAlcoholFreeWeekly ? Math.min(goalDaysCount, Math.round(profile.goalAlcoholFreeWeekly * monthlyFactor)) : '',
           weight_target: profile?.goalWeightKg || '',
           bp_sys_target: profile?.goalBpSysMax || '',
           bp_dia_target: profile?.goalBpDiaMax || '',
@@ -7280,8 +7475,8 @@
           return value === '' ? null : Number(value);
         };
         const payload = {
-          user_id: session.user.id, period_type: statsMode, period_start: activeRange.start,
-          period_end: activeRange.end, status: 'active',
+          user_id: session.user.id, period_type: goalMode, period_start: goalRange.start,
+          period_end: goalRange.end, status: 'active',
           exercise_target: numberOrNull('exerciseTarget'),
           alcohol_free_target: numberOrNull('alcoholFreeTarget'),
           weight_target: numberOrNull('weightTarget'),
@@ -7295,7 +7490,7 @@
           setSysError('목표를 하나 이상 입력하거나 설정 안 함을 선택해주세요.');
           return;
         }
-        const periodDays = Math.round((parseDate(activeRange.end) - parseDate(activeRange.start)) / 86400000) + 1;
+        const periodDays = goalDaysCount;
         if (payload.alcohol_free_target !== null && (!Number.isInteger(payload.alcohol_free_target) || payload.alcohol_free_target < 0 || payload.alcohol_free_target > periodDays)) {
           setSysError(`금주 목표는 0~${periodDays}일의 정수로 입력해주세요.`); return;
         }
@@ -7306,22 +7501,22 @@
         const { data, error } = await sb.from('period_goals').upsert(payload, { onConflict: 'user_id,period_type,period_start' }).select().single();
         setPeriodGoalSaving(false);
         if (error) return reportFatalError(error);
-        setPeriodGoal(data); setIsPeriodGoalOpen(false); showNotice(`${statsMode === 'month' ? '월간' : '주간'} 목표를 저장했습니다.`);
+        finishPeriodGoal(data); showNotice(`${goalMode === 'month' ? '월간' : '주간'} 목표를 저장했습니다.`);
       };
 
       const skipPeriodGoal = async () => {
         if (!session || periodGoalSaving) return;
         setPeriodGoalSaving(true);
         const payload = {
-          user_id: session.user.id, period_type: statsMode, period_start: activeRange.start,
-          period_end: activeRange.end, status: 'skipped', exercise_target: null,
+          user_id: session.user.id, period_type: goalMode, period_start: goalRange.start,
+          period_end: goalRange.end, status: 'skipped', exercise_target: null,
           alcohol_free_target: null, weight_target: null, bp_sys_target: null,
           bp_dia_target: null, sugar_target: null, updated_at: new Date().toISOString(),
         };
         const { data, error } = await sb.from('period_goals').upsert(payload, { onConflict: 'user_id,period_type,period_start' }).select().single();
         setPeriodGoalSaving(false);
         if (error) return reportFatalError(error);
-        setPeriodGoal(data); setIsPeriodGoalOpen(false); showNotice('이 기간은 목표를 설정하지 않기로 저장했습니다.');
+        finishPeriodGoal(data); showNotice('이 기간은 목표를 설정하지 않기로 저장했습니다.');
       };
 
       const changeDate = (direction) => {
@@ -8547,6 +8742,26 @@
         })();
       };
 
+      // ★ v0.9.8 하루 평가에 보낼 요약. 보고 있는 날과 어제 평가(홈 알림)가 함께 쓴다.
+      const buildDailySummary = (dayLogs, date) => {
+        let summaryLines = dayLogs.map(l => {
+          if (l.category === '생체기록') return `[${l.time}] 생체: ${Array.isArray(l.ingredients) ? l.ingredients.join(', ') : l.ingredients}`;
+          return `[${l.time}] [${l.category}] ${l.foodName}: ${Array.isArray(l.ingredients) ? l.ingredients.join(', ') : l.ingredients}${l.isAlcohol && l.alcoholInfo?.items?.length ? ` (음주량: ${formatAlcohol(l.alcoholInfo)})` : ''}`;
+        });
+        Object.values(intakeChecks).filter(c => c.check_date === date).forEach(c => {
+          const item = intakeItems.find(i => i.id === c.item_id);
+          if (item?.kind === 'supplement') summaryLines.push(`[${String(c.taken_time || '').slice(0, 5)}] [건강식품] ${item.name}${item.dose ? ' ' + item.dose : ''} (등록한 건강식품 복용 체크)`);
+        });
+        // ★ v0.4.7 약은 이름 없이 그날 먹을 횟수 중 몇 번 체크했는지만 보낸다(격려용).
+        const medRows = intakeDueRows(intakeItems.filter(i => i.kind === 'medicine'), date);
+        if (medRows.length) {
+          const medDone = medRows.filter(({ item, slot }) => intakeChecks[intakeCheckKey(item.id, date, slot)]).length;
+          const stillOpen = date === formatDate(new Date()) && medDone < medRows.length;
+          summaryLines.push(`[등록한 약 복용] 이날 먹을 ${medRows.length}회 중 ${medDone}회 체크${stillOpen ? ' (오늘이라 아직 남은 시간대가 있을 수 있음)' : ''}`);
+        }
+        return `기록 내역 (시간순):\n` + summaryLines.join('\n') + checkupSummaryLine(healthCheckups, profile?.gender);
+      };
+
       const handleGenerateDailyReport = () => {
         if(logs.length === 0) return setSysError("분석할 기록이 없습니다. 먼저 기록해주세요.");
         setIsGeneratingDaily(true);
@@ -8559,33 +8774,111 @@
           showAiBusy(AI_SLOW_MESSAGE, AI_SLOW_DETAIL, handleGenerateDailyReport);
         }, 90000);
 
-        let summaryLines = logs.map(l => {
-          if (l.category === '생체기록') return `[${l.time}] 생체: ${Array.isArray(l.ingredients) ? l.ingredients.join(', ') : l.ingredients}`;
-          return `[${l.time}] [${l.category}] ${l.foodName}: ${Array.isArray(l.ingredients) ? l.ingredients.join(', ') : l.ingredients}${l.isAlcohol && l.alcoholInfo?.items?.length ? ` (음주량: ${formatAlcohol(l.alcoholInfo)})` : ''}`;
-        });
-        intakeDayChecks.forEach(c => {
-          const item = intakeItems.find(i => i.id === c.item_id);
-          if (item?.kind === 'supplement') summaryLines.push(`[${String(c.taken_time || '').slice(0, 5)}] [건강식품] ${item.name}${item.dose ? ' ' + item.dose : ''} (등록한 건강식품 복용 체크)`);
-        });
-        // ★ v0.4.7 약은 이름 없이 그날 먹을 횟수 중 몇 번 체크했는지만 보낸다(격려용).
-        const medRows = intakeDueRows(intakeItems.filter(i => i.kind === 'medicine'), currentDate);
-        if (medRows.length) {
-          const medDone = medRows.filter(({ item, slot }) => intakeChecks[intakeCheckKey(item.id, currentDate, slot)]).length;
-          const stillOpen = currentDate === formatDate(new Date()) && medDone < medRows.length;
-          summaryLines.push(`[등록한 약 복용] 이날 먹을 ${medRows.length}회 중 ${medDone}회 체크${stillOpen ? ' (오늘이라 아직 남은 시간대가 있을 수 있음)' : ''}`);
-        }
-        const summaryData = `기록 내역 (시간순):\n` + summaryLines.join('\n') + checkupSummaryLine(healthCheckups, profile?.gender);
+        const summaryData = buildDailySummary(logs, currentDate);
 
         (async () => {
           try {
             const res = await callAI('dailyReport', { date: currentDate, summaryData, disease: profile?.disease, aiMode: profile?.aiMode || 'normal' }, controller.signal);
             clearTimeout(timeoutId); setDailyReport(res); setIsGeneratingDaily(false);
+            setHomeAlerts(x => x && x.evalDate === currentDate ? { ...x, evalDate: null } : x);
           } catch (err) {
             clearTimeout(timeoutId);
             if (err.name === 'AbortError') return;
             handleAiFailure(err, handleGenerateDailyReport); setIsGeneratingDaily(false);
           }
         })();
+      };
+
+      // ★ v0.9.8 홈에서 어제 평가 받기: 그날 기록을 새로 읽어 평가하고 결과를 알림 카드에 보여 준다.
+      const handleGenerateYesterdayReport = (date) => {
+        setHomeAlertPop(null);
+        if (isGeneratingDaily) return;
+        setIsGeneratingDaily(true);
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        const timeoutId = setTimeout(() => {
+          controller.abort();
+          setIsGeneratingDaily(false);
+          showAiBusy(AI_SLOW_MESSAGE, AI_SLOW_DETAIL, () => handleGenerateYesterdayReport(date));
+        }, 90000);
+        (async () => {
+          try {
+            const { data, error } = await withAuthRetry(() => sb.from('logs').select('*').eq('log_date', date).order('log_time', { ascending: false }));
+            if (error) throw error;
+            if (controller.signal.aborted) return;
+            if (!(data || []).length) throw new Error('어제 기록이 없어 평가할 수 없습니다.');
+            const summaryData = buildDailySummary(data.map(mapLogRow), date);
+            const res = await callAI('dailyReport', { date, summaryData, disease: profile?.disease, aiMode: profile?.aiMode || 'normal' }, controller.signal);
+            clearTimeout(timeoutId); setIsGeneratingDaily(false);
+            setYesterdayResult({ date, grade: res.grade, comment: res.comment });
+            setHomeAlerts(x => x && x.evalDate === date ? { ...x, evalDate: null } : x);
+            if (currentDate === date) setDailyReport(res);
+          } catch (err) {
+            clearTimeout(timeoutId);
+            if (err.name === 'AbortError') return;
+            handleAiFailure(err, () => handleGenerateYesterdayReport(date)); setIsGeneratingDaily(false);
+          }
+        })();
+      };
+
+      // ★ v0.9.8 홈 알림: 홈을 열 때와 앱으로 돌아왔을 때 다시 확인한다. 새벽 4시 전은 아직 어제로 보고 묻지 않는다.
+      const homeAlertKey = session?.user?.id ? 'homeAlerts:' + session.user.id : null;
+      const saveHomeAlertSeen = (next) => {
+        setHomeAlertSeen(next);
+        try { if (homeAlertKey) localStorage.setItem(homeAlertKey, JSON.stringify(next)); } catch { /* 기억 못 해도 동작 */ }
+      };
+      useEffect(() => {
+        if (!homeAlertKey || activeTab !== 'home') return;
+        let alive = true;
+        const load = async () => {
+          const now = new Date();
+          if (document.visibilityState === 'hidden' || now.getHours() < 4) return;
+          const day = formatDate(now), yesterday = addDaysStr(day, -1);
+          const week = getWeekRange(day), month = getMonthRange(day);
+          try {
+            const [logRes, reportRes, goalRes] = await Promise.all([
+              sb.from('logs').select('id').eq('log_date', yesterday).limit(1),
+              sb.from('daily_reports').select('report_date').eq('report_date', yesterday).limit(1),
+              sb.from('period_goals').select('period_type, period_start').in('period_start', [week.start, month.start]),
+            ]);
+            if (!alive || logRes.error || reportRes.error || goalRes.error) return; // 못 읽으면 알리지 않는다
+            const has = (type, start) => (goalRes.data || []).some(g => g.period_type === type && g.period_start === start);
+            let seen = {};
+            try { seen = JSON.parse(localStorage.getItem(homeAlertKey) || '{}') || {}; } catch { /* 처음처럼 */ }
+            setHomeAlertSeen(seen);
+            setYesterdayResult(r => r && r.date === yesterday ? r : null);
+            setHomeAlerts({ day, evalDate: logRes.data?.length && !reportRes.data?.length ? yesterday : null,
+              week: has('week', week.start) ? null : week, month: has('month', month.start) ? null : month });
+          } catch (err) { /* 오프라인 등: 다음에 다시 */ }
+        };
+        load();
+        document.addEventListener('visibilitychange', load);
+        return () => { alive = false; document.removeEventListener('visibilitychange', load); };
+      }, [homeAlertKey, activeTab]);
+      // 처음 한 번 팝업. 기록 중이거나 다른 창이 열려 있으면 이번에는 카드로만 알린다.
+      useEffect(() => {
+        if (!homeAlerts || homeAlertDecidedRef.current === homeAlertKey + homeAlerts.day) return;
+        homeAlertDecidedRef.current = homeAlertKey + homeAlerts.day;
+        if (workoutSession || draft.isOpen || pendingEntry || foodConfirm || foodPhoto || feedbackPopupLog || isPeriodGoalOpen || isAnalyzing || isGeneratingDaily) return;
+        const pop = homeAlertsPopup(homeAlertsDue(homeAlerts, homeAlertSeen), homeAlertSeen);
+        if (!pop) return;
+        saveHomeAlertSeen(markHomeAlertsShown(homeAlertSeen, pop));
+        setHomeAlertPop(pop);
+      }, [homeAlerts]);
+      const openHomeGoal = (mode, range) => { setHomeAlertPop(null); openPeriodGoal({ mode, range }); };
+      const skipHomeGoals = async () => {
+        if (!session || periodGoalSaving) return;
+        const rows = ['week', 'month'].filter(m => homeAlerts?.[m]).map(m => ({
+          user_id: session.user.id, period_type: m, period_start: homeAlerts[m].start, period_end: homeAlerts[m].end, status: 'skipped',
+          exercise_target: null, alcohol_free_target: null, weight_target: null, bp_sys_target: null, bp_dia_target: null, sugar_target: null, updated_at: new Date().toISOString(),
+        }));
+        if (!rows.length) return;
+        setPeriodGoalSaving(true);
+        const { error } = await sb.from('period_goals').upsert(rows, { onConflict: 'user_id,period_type,period_start' });
+        setPeriodGoalSaving(false);
+        if (error) return reportFatalError(error);
+        setHomeAlerts(a => a ? { ...a, week: null, month: null } : a);
+        showNotice('목표를 정하지 않기로 했어요. 현황 탭에서 언제든 정할 수 있어요.');
       };
 
       // ★ 마크다운 리포트 예쁘게 렌더링하는 함수 (카드형 UI)
@@ -9409,7 +9702,7 @@
         })() : null;
         return [...mealRows, ...extraRows, ...(intakeRow ? [intakeRow] : [])].sort((a, b) => a.time.localeCompare(b.time) || a.id.localeCompare(b.id));
       })();
-      const displayedPeriodGoalDefaults = periodGoal?.status === 'active' ? periodGoal : periodGoalDefaults();
+      const displayedPeriodGoalDefaults = !goalTarget && periodGoal?.status === 'active' ? periodGoal : periodGoalDefaults();
 
       return (
         <div className="min-h-screen pb-nav max-w-lg mx-auto bg-gray-50 shadow-sm relative overflow-hidden">
@@ -9508,6 +9801,9 @@
 
             {activeTab === 'home' && (
               <>
+                <HomeAlertsCard due={homeAlertsDue(homeAlerts, homeAlertSeen)} result={yesterdayResult} gradeColor={getGradeColor} busy={isGeneratingDaily || periodGoalSaving}
+                  onEval={handleGenerateYesterdayReport} onSkipEval={(date) => saveHomeAlertSeen({ ...homeAlertSeen, skipEval: date })}
+                  onGoal={openHomeGoal} onSkipGoals={skipHomeGoals} onCloseResult={() => setYesterdayResult(null)} onOpenDay={(date) => setCurrentDate(date)} />
                 {pendingEntry && (() => {
                   const p = pendingEntry.payload;
                   const photoCount = (p.base64Images || []).length;
@@ -10173,7 +10469,7 @@
                       <h3 className="font-bold text-gray-800">🎯 {statsMode === 'month' ? '월간' : '주간'} 목표</h3>
                       <p className="text-xs text-gray-500 mt-1">아직 이 기간의 목표가 없습니다.</p>
                     </div>
-                    <button type="button" onClick={() => setIsPeriodGoalOpen(true)} className="shrink-0 text-xs font-bold text-blue-600 bg-blue-50 px-3 py-2 rounded-xl">설정하기</button>
+                    <button type="button" onClick={() => openPeriodGoal()} className="shrink-0 text-xs font-bold text-blue-600 bg-blue-50 px-3 py-2 rounded-xl">설정하기</button>
                   </div>
                 )}
                 {!periodGoalLoading && periodGoal?.status === 'skipped' && (
@@ -10182,14 +10478,14 @@
                       <h3 className="font-bold text-gray-800">🎯 {statsMode === 'month' ? '월간' : '주간'} 목표</h3>
                       <p className="text-xs text-gray-500 mt-1">이 기간은 목표를 설정하지 않았습니다.</p>
                     </div>
-                    <button type="button" onClick={() => setIsPeriodGoalOpen(true)} className="shrink-0 text-xs font-bold text-blue-600 bg-blue-50 px-3 py-2 rounded-xl">설정하기</button>
+                    <button type="button" onClick={() => openPeriodGoal()} className="shrink-0 text-xs font-bold text-blue-600 bg-blue-50 px-3 py-2 rounded-xl">설정하기</button>
                   </div>
                 )}
                 {hasAnyGoal && (
                   <div className="bg-white rounded-3xl p-6 shadow-sm border border-gray-100">
                     <div className="flex items-center justify-between gap-3 mb-4">
                       <h3 className="font-bold text-gray-800 flex items-center gap-1">🎯 {statsMode === 'month' ? '월간' : '주간'} 목표 달성 현황</h3>
-                      <button type="button" onClick={() => setIsPeriodGoalOpen(true)} className="text-xs font-bold text-blue-600 bg-blue-50 px-3 py-2 rounded-xl">수정</button>
+                      <button type="button" onClick={() => openPeriodGoal()} className="text-xs font-bold text-blue-600 bg-blue-50 px-3 py-2 rounded-xl">수정</button>
                     </div>
                     <div className="space-y-4">
                       {activePeriodGoal.exercise_target > 0 && (
@@ -10303,16 +10599,20 @@
             )}
           </div>
 
-          {isPeriodGoalOpen && activeRange.start && (
-            <div className="fixed inset-0 z-[118] bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setIsPeriodGoalOpen(false)} data-period-goal-modal>
-              <div key={`${statsMode}-${activeRange.start}-${periodGoal?.updated_at || 'new'}`} className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[88vh] overflow-y-auto no-scrollbar p-5 pb-safe" onClick={(event) => event.stopPropagation()}>
+          {homeAlertPop && activeTab === 'home' && (
+            <HomeAlertsPopup pop={homeAlertPop} onEval={handleGenerateYesterdayReport} onGoal={openHomeGoal} onClose={() => setHomeAlertPop(null)} />
+          )}
+
+          {isPeriodGoalOpen && goalRange.start && (
+            <div className="fixed inset-0 z-[118] bg-black/55 flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={closePeriodGoal} data-period-goal-modal>
+              <div key={`${goalMode}-${goalRange.start}-${(!goalTarget && periodGoal?.updated_at) || 'new'}`} className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl shadow-2xl max-h-[88vh] overflow-y-auto no-scrollbar p-5 pb-safe" onClick={(event) => event.stopPropagation()}>
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div>
-                    <p className="text-xs font-bold text-blue-600 mb-1">🎯 {statsMode === 'month' ? '월간' : '주간'} 목표 설정</p>
-                    <h2 className="text-lg font-bold text-gray-900 break-keep">{activeRange.label}</h2>
-                    <p className="text-xs text-gray-500 mt-1 leading-relaxed">설정의 기본 목표를 불러왔습니다. 이번 기간에 맞게 바꿀 수 있어요.</p>
+                    <p className="text-xs font-bold text-blue-600 mb-1">🎯 {goalMode === 'month' ? '월간' : '주간'} 목표 설정</p>
+                    <h2 className="text-lg font-bold text-gray-900 break-keep">{goalRange.label}</h2>
+                    <p className="text-xs text-gray-500 mt-1 leading-relaxed">{!goalTarget && periodGoal?.status === 'active' ? '저장한 목표입니다.' : prevPeriodGoal ? '지난번에 정한 목표를 불러왔습니다.' : '설정의 기본 목표를 불러왔습니다.'} 이번 기간에 맞게 바꿀 수 있어요.</p>
                   </div>
-                  <button type="button" aria-label="목표 설정 닫기" onClick={() => setIsPeriodGoalOpen(false)} className="w-9 h-9 shrink-0 rounded-full bg-gray-100 text-gray-500 font-bold">✕</button>
+                  <button type="button" aria-label="목표 설정 닫기" onClick={closePeriodGoal} className="w-9 h-9 shrink-0 rounded-full bg-gray-100 text-gray-500 font-bold">✕</button>
                 </div>
 
                 <form onSubmit={savePeriodGoal} className="space-y-4">
@@ -10323,7 +10623,7 @@
                     </label>
                     <label className="block min-w-0">
                       <span className="text-xs font-bold text-gray-600 block mb-1.5">금주 목표(일)</span>
-                      <input name="alcoholFreeTarget" type="number" min="0" max={periodDaysCount} step="1" defaultValue={displayedPeriodGoalDefaults.alcohol_free_target ?? ''} placeholder={`0~${periodDaysCount}`} className="w-full border p-3 rounded-xl bg-gray-50 outline-none text-sm" />
+                      <input name="alcoholFreeTarget" type="number" min="0" max={goalDaysCount} step="1" defaultValue={displayedPeriodGoalDefaults.alcohol_free_target ?? ''} placeholder={`0~${goalDaysCount}`} className="w-full border p-3 rounded-xl bg-gray-50 outline-none text-sm" />
                     </label>
                     <label className="block min-w-0">
                       <span className="text-xs font-bold text-gray-600 block mb-1.5">목표 체중(kg)</span>

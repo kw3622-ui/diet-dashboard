@@ -17,4 +17,4 @@
 
 ## 되돌리기
 
-- 시험판이라 운영에는 영향이 없습니다. `index_v0.9.8.html`을 지우면 됩니다.
+- 2026-12-29 v0.9.9로 운영 반영. `index_rollback_pre_v0.9.9.html`(v0.9.7)을 `index.html`로 되돌리고 `version.json`도 0.9.7로 맞춥니다.
