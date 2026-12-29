@@ -6,10 +6,10 @@
 
 | 항목 | 버전 | 비고 |
 |---|---|---|
-| 운영 화면 `index.html` | **v0.9.9** | 2026-12-29 교체(v0.9.8 함께, `version.json` 0.9.9). 되돌리기: `index_rollback_pre_v0.9.9.html`(v0.9.7), 되돌리면 `version.json`도 맞출 것 |
+| 운영 화면 `index.html` | **v0.9.10** | 2026-12-29 교체(`version.json` 0.9.10). 되돌리기: `index_rollback_pre_v0.9.10.html`(v0.9.9), 되돌리면 `version.json`도 맞출 것 |
 | 서버 `diet-ai` | **v0.0.37** | 2026-12-29 배포(D: PC, 내려받아 일치 확인). 새 먹은 양 단위(접시·줄·장·인분·국그릇·큰그릇)와 국물(`broth`). 되돌리기: `diet-ai_v0.0.36.ts` 재배포. 이전 v0.0.36: 2026-12-29 배포(D: PC, 내려받아 일치 확인). 하루 평가: 규칙 글감, 지난 평가는 주제만, `gemini-3.8-flash` 먼저. 되돌리기: `diet-ai_v0.0.35.ts` 재배포. 이전 v0.0.35: 2026-12-23 배포(D: PC, 내려받아 일치 확인). 하루 평가의 기억: 지난 7일 평가 글 + 날짜별 기록(운동·음주·야식·마지막 식사·혈압·혈당·체중), 하루 평가 전용 원칙(`getDailyMemoryContext`·`DAILY_PRINCIPLES`). 화면·DB 변경 없음. 1주일 써 보고 식사별 평가, 주간·월간으로 넓힐지 정하기. 되돌리기: `diet-ai_v0.0.34.ts` 재배포. 이전 v0.0.34: 2026-12-14 배포(D: PC, 내려받아 일치 확인). 혼자/나눠 먹음(`shared`, 나눠 먹으면 내 몫 기준). v0.0.33: 먹은 양 ¼·¾, 함께 먹은 사람(`people`). v0.0.32: 이름표를 확인한 사진 평가도 평소 코칭 유지, 숫자+단위 먹은 양(`amount`). v0.0.31: 새 식사 사진 음식 먼저 찾기(`detectFoods`), 확인한 음식·먹은 양으로 평가(`confirmedLabels`). v0.0.30: 사진 음식 이름표 `logs.food_labels`. v0.0.29: 고친 술의 양 유지. 기본 모델 gemini-3.5-flash-lite, 대체 gemini-3.1-flash-lite |
 | 종목 사전 | `exercise_library_v1.json` | 169종목, 장비 13종 |
-| 시험판 | **v0.9.10** | 2026-12-29 작성, 화면 확인 전. 지난 운동 기록(날짜별·부위별) `workoutHistoryDays`·`WorkoutHistorySheet`·`WorkoutHistoryButton`. 운영에 있는 것: v0.9.8: 홈 알림(어제 평가·주간·월간 목표). v0.9.9: 먹은 양 −/+·음식별 단위·국물 줄(서버 v0.0.37 필요, 배포함) |
+| 시험판 | 없음(운영 = v0.9.10) | v0.9.10: 지난 운동 기록(날짜별·부위별) `workoutHistoryDays`·`WorkoutHistorySheet`·`WorkoutHistoryButton`. v0.9.8: 홈 알림(어제 평가·주간·월간 목표). v0.9.9: 먹은 양 −/+·음식별 단위·국물 줄(서버 v0.0.37 필요, 배포함) |
 | DB 추가 칸 | `logs.exercise_meta`(v2), `profiles.workout_places` | 백업 표 `exercise_meta_backup_v050`(v0.5.0 일괄 처리 전 백업, 122행) |
 | DB (v0.6.0) | `routines.bad_habit`·`min_version`, `routine_checks` 상태 `mini`·`slipped`와 `bad_value`, 표 `habit_weekly_reviews` | `habit_pairs_v0.6.0.sql` 적용 완료(2026-11-26) |
 | DB (v0.7.4) | `logs.alcohol_info`(술의 양 jsonb) | `alcohol_info_v0.7.4.sql` 적용 완료(2026-12-02) |

@@ -467,7 +467,7 @@
     const foodLabelEatenText = (x) => [foodAmountText(x?.amount) || foodEatenLabel(x?.eaten), foodBrothText(x?.broth)].filter(Boolean).join(' · ');
     const foodNamePart = (line) => String(line ?? '').replace(/\s*\(.*$/, '').trim();
     // ★ v0.8.3 새 버전 안내: 이 화면의 버전. 운영 index.html을 바꿀 때 version.json과 함께 올린다.
-    const APP_VERSION = '0.9.9';
+    const APP_VERSION = '0.9.10';
     const isNewerVersion = (remote, local) => {
       const a = String(remote || '').split('.').map(Number), b = String(local || '').split('.').map(Number);
       if (a.length !== 3 || a.some(n => !Number.isInteger(n))) return false;
@@ -1033,6 +1033,47 @@
       const [part, sub] = String(entry?.targets?.[0] || '').split('.');
       if (part === 'arm') return sub === 'triceps' ? 'triceps' : 'biceps';
       return SHORTCUT_GROUPS.some(g => g.key === part) ? part : null;
+    };
+    // ★ v0.9.10 지난 운동 기록: 하루를 한 번으로 묶어 최근 순으로. 종목은 첫 번째 부위로 나눈다("최근 운동 그대로"와 같은 기준).
+    const WORKOUT_HISTORY_PARTS = [...SHORTCUT_GROUPS, { key: 'cardio', label: '유산소' }];
+    const WORKOUT_HISTORY_STEP = 5;
+    const workoutHistoryDays = (logs, index) => {
+      const days = new Map();
+      const sorted = [...(logs || [])].sort((a, b) => `${b.log_date} ${a.log_time || ''}`.localeCompare(`${a.log_date} ${b.log_time || ''}`));
+      for (const log of sorted) {
+        const date = String(log?.log_date || '');
+        if (!date) continue;
+        const meta = log.exercise_meta || null;
+        const raw = Array.isArray(meta?.items) && meta.items.length ? meta.items : (Array.isArray(log.ingredients) ? log.ingredients : []).map(name => ({ name }));
+        const items = raw.filter(item => item?.name).map(item => {
+          const entry = index ? index.get(normalizeExerciseKey(item.name)) || null : null;
+          const cardio = item.kind === 'cardio' || entry?.kind === 'cardio';
+          const part = cardio ? 'cardio' : (shortcutGroupOf(entry) || shortcutGroupOf(item));
+          const text = exerciseDetailLines({ items: [item] })[0]?.text || (cardio && Number(item.minutes) > 0 ? `${item.minutes}분` : '');
+          return { name: entry?.name || String(item.name), entry, part, text, sets: Array.isArray(item.sets) ? item.sets.length : 0 };
+        });
+        if (!items.length) continue;
+        const day = days.get(date) || { date, places: [], minutes: 0, items: [] };
+        const place = WORKOUT_PLACE_LABELS[meta?.location];
+        if (place && !day.places.includes(place)) day.places.push(place);
+        day.minutes += Number(meta?.session?.minutes) || 0;
+        day.items.push(...items);
+        days.set(date, day);
+      }
+      return [...days.values()];
+    };
+    // part가 있으면 그 부위를 한 날만, 그 부위 종목만.
+    const workoutHistoryOf = (days, part) => !part ? days
+      : days.map(d => ({ ...d, items: d.items.filter(x => x.part === part) })).filter(d => d.items.length);
+    const workoutDayParts = (day) => WORKOUT_HISTORY_PARTS.filter(p => day.items.some(x => x.part === p.key)).map(p => p.label).join('·');
+    const workoutDayCount = (day) => {
+      const sets = day.items.reduce((n, x) => n + x.sets, 0);
+      return `${new Set(day.items.map(x => x.name)).size}종목${sets ? ` ${sets}세트` : ''}`;
+    };
+    const workoutDayLabel = (date, today) => `${date.slice(0, 4) !== today.slice(0, 4) ? date.slice(2, 4) + '/' : ''}${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))} (${'일월화수목금토'[parseDate(date).getDay()]})`;
+    const workoutDaysAgo = (date, today) => {
+      const n = Math.round((parseDate(today) - parseDate(date)) / 86400000);
+      return n <= 0 ? '오늘' : n === 1 ? '어제' : `${n}일 전`;
     };
     const recentWorkoutShortcuts = (logs, index) => {
       const sessions = recentWorkoutSessions(logs, index, Infinity);
@@ -4639,6 +4680,101 @@
       );
     }
 
+    // ★ v0.9.10 지난 운동 기록: 운동 탭과 종목 고르는 화면에 같은 버튼, 창은 하나(전체 날짜별 / 부위별)
+    function WorkoutHistoryButton({ logs, index, onOpen }) {
+      const last = workoutHistoryDays((logs || []).slice(0, 10), index)[0];
+      if (!last || !onOpen) return null;
+      const today = formatDate(new Date());
+      return (
+        <button type="button" onClick={() => onOpen('')} data-workout-history-open
+          className="w-full bg-white border border-gray-200 rounded-3xl p-4 text-left shadow-sm flex items-center gap-3 active:bg-gray-50">
+          <span className="text-2xl">📖</span>
+          <span className="flex-1 min-w-0">
+            <span className="block font-bold text-gray-800">지난 운동 기록</span>
+            <span className="block text-xs text-gray-500 truncate">마지막 {workoutDayLabel(last.date, today)} · {workoutDaysAgo(last.date, today)}{workoutDayParts(last) ? ` · ${workoutDayParts(last)}` : ''}</span>
+          </span>
+          <span className="shrink-0 text-xs font-bold text-green-700">날짜·부위별 ›</span>
+        </button>
+      );
+    }
+
+    function WorkoutHistorySheet({ initialPart, loadRecords, exerciseLib, places, onShowInfo, onClose }) {
+      const [part, setPart] = useState(initialPart || '');
+      const [days, setDays] = useState(null); // null 불러오는 중, false 실패
+      const [limit, setLimit] = useState(WORKOUT_HISTORY_STEP);
+      const [open, setOpen] = useState({});
+      const listRef = useRef(null);
+      useEffect(() => {
+        let alive = true;
+        const library = Object.keys(places?.customExercises || {}).length ? mergeCustomLibrary(exerciseLib?.library, places) : null;
+        const index = library ? buildExerciseIndex(library) : (exerciseLib?.index || null);
+        loadRecords().then(logs => { if (alive) setDays(workoutHistoryDays(logs, index)); }).catch(() => { if (alive) setDays(false); });
+        return () => { alive = false; };
+      }, [exerciseLib]);
+      useEffect(() => {
+        const before = document.body.style.overflow;
+        document.body.style.overflow = 'hidden';
+        return () => { document.body.style.overflow = before; };
+      }, []);
+      const today = formatDate(new Date());
+      const list = days ? workoutHistoryOf(days, part) : [];
+      const choose = (key) => { setPart(key); setLimit(WORKOUT_HISTORY_STEP); if (listRef.current) listRef.current.scrollTop = 0; };
+      const partLabel = WORKOUT_HISTORY_PARTS.find(p => p.key === part)?.label;
+      return (
+        <div className="fixed inset-0 z-[109] bg-black/50 flex items-end sm:items-center justify-center" onClick={onClose} data-workout-history role="dialog" aria-label="지난 운동 기록">
+          <div className="bg-white w-full max-w-md rounded-t-3xl sm:rounded-3xl h-[88vh] flex flex-col" onClick={e => e.stopPropagation()}>
+            <div className="p-5 pb-3 border-b border-gray-100">
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <h2 className="text-lg font-bold text-gray-800">📖 지난 운동 기록</h2>
+                <button type="button" onClick={onClose} aria-label="닫기" className="shrink-0 w-9 h-9 rounded-full bg-gray-100 text-gray-500 font-bold">✕</button>
+              </div>
+              <div className="flex flex-wrap gap-1.5" data-workout-history-parts>
+                {[{ key: '', label: '전체' }, ...WORKOUT_HISTORY_PARTS].map(p => (
+                  <button key={p.key || 'all'} type="button" onClick={() => choose(p.key)} aria-pressed={part === p.key}
+                    className={`px-3 h-9 rounded-xl text-sm font-bold ${part === p.key ? 'bg-green-600 text-white' : 'bg-gray-100 text-gray-600'}`}>{p.label}</button>
+                ))}
+              </div>
+            </div>
+            <div ref={listRef} className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 pb-[calc(env(safe-area-inset-bottom)+20px)]">
+              {days === null && <p className="text-sm text-gray-400 text-center py-8">불러오는 중이에요.</p>}
+              {days === false && <p className="text-sm text-gray-500 text-center py-8">기록을 불러오지 못했어요. 닫고 다시 열어 주세요.</p>}
+              {days && !list.length && <p className="text-sm text-gray-400 text-center py-8">{partLabel ? `${partLabel} 기록이 아직 없어요.` : '운동 기록이 아직 없어요.'}</p>}
+              {list.slice(0, limit).map(day => {
+                const opened = Boolean(part) || Boolean(open[day.date]);
+                const head = (
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-bold text-gray-800">{workoutDayLabel(day.date, today)}{day.places.length ? ` ${day.places.join('·')}` : ''}<span className="ml-1.5 text-xs font-normal text-gray-500">{workoutDaysAgo(day.date, today)}</span></span>
+                    <span className="block text-xs text-gray-500 mt-0.5 break-keep">{[!part && workoutDayParts(day), workoutDayCount(day), !part && day.minutes > 0 && `${day.minutes}분`].filter(Boolean).join(' · ')}</span>
+                  </span>
+                );
+                return (
+                  <div key={day.date} className="rounded-2xl border border-gray-200 overflow-hidden" data-workout-history-day={day.date}>
+                    {part ? <div className="flex px-4 py-3 bg-gray-50">{head}</div> : (
+                      <button type="button" onClick={() => setOpen(o => ({ ...o, [day.date]: !o[day.date] }))} aria-expanded={opened} className="w-full flex items-center gap-2 px-4 py-3 bg-gray-50 text-left">
+                        {head}<span className="shrink-0 text-xs font-bold text-gray-500">{opened ? '접기 ▲' : '펼치기 ▼'}</span>
+                      </button>
+                    )}
+                    {opened && (
+                      <ul className="px-4 py-2 divide-y divide-gray-100">
+                        {day.items.map((x, i) => (
+                          <li key={i} className="py-2">
+                            {x.entry ? <button type="button" onClick={() => onShowInfo(x.entry)} className="text-sm font-bold text-gray-800 text-left underline decoration-gray-300 underline-offset-4">{x.name}</button>
+                              : <span className="text-sm font-bold text-gray-800">{x.name}</span>}
+                            <p className={`text-xs mt-1 leading-relaxed ${x.text ? 'text-gray-600' : 'text-gray-400'}`}>{x.text || '세트 기록 없음'}</p>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
+              {list.length > limit && <button type="button" onClick={() => setLimit(limit + WORKOUT_HISTORY_STEP)} data-workout-history-more className="w-full h-11 rounded-xl bg-gray-100 text-sm font-bold text-gray-600">{WORKOUT_HISTORY_STEP}회 더 보기</button>}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     function WorkoutBanner({ session, onOpen }) {
       const [now, setNow] = useState(Date.now());
       useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, []);
@@ -4846,7 +4982,7 @@
     }
 
     // ★ v0.5.4 헬스 기록 도우미: 종목 고르기(pick) → 진행(run) → 끝내기(finish)
-    function WorkoutSession({ session, setSession, library, index, byKey, places, onSavePlaces, allLogs, onShowInfo, onSaveLog, checkDuplicate, loadYesterday }) {
+    function WorkoutSession({ session, setSession, library, index, byKey, places, onSavePlaces, allLogs, onShowInfo, onSaveLog, checkDuplicate, loadYesterday, onOpenHistory }) {
       const [now, setNow] = useState(Date.now());
       // ★ v0.7.8 종목별 무게 단위(이 기기에 기억)
       const [weightSteps, setWeightSteps] = useState(() => { try { return JSON.parse(localStorage.getItem('workoutWeightSteps') || '{}') || {}; } catch { return {}; } });
@@ -5540,6 +5676,7 @@
                   <span className="block font-bold">🏃 유산소만</span>
                 </button>
               </div>
+              <WorkoutHistoryButton logs={allLogs} index={index} onOpen={onOpenHistory} />
               {cancelBox}
             </div>
           );
@@ -5599,6 +5736,7 @@
               <button type="button" onClick={() => setSearchOpen(true)} className="w-full py-3 rounded-2xl bg-white border border-gray-200 text-gray-600 font-bold text-sm">+ 목록에 없는 종목 찾기</button>
             )}
             </>)}
+            <WorkoutHistoryButton logs={allLogs} index={index} onOpen={onOpenHistory} />
             {cancelBox}
             {/* 직접 고른 종목이 있을 때만 아래에 띄운다(없을 때는 추천 카드의 [이대로 시작]을 가리지 않게) */}
             {picked.length > 0 && (
@@ -6183,7 +6321,7 @@
     }
 
     // ★ v0.5.2 운동 탭: 지금은 장소 설정(처음 설정, 회사·아파트 종목, 집 장비). 코치는 다음 시험판에서.
-    function WorkoutTab({ exerciseLib, places, onSave, loadRecords, onShowInfo, session, setSession, onSaveLog, checkDuplicate, loadYesterday }) {
+    function WorkoutTab({ exerciseLib, places, onSave, loadRecords, onShowInfo, session, setSession, onSaveLog, checkDuplicate, loadYesterday, onOpenHistory }) {
       // ★ v0.5.3 직접 추가한 종목도 사전처럼 쓴다(부위 묶음·빈 부위·검색·기록 이름 찾기).
       const hasCustom = Object.keys(places?.customExercises || {}).length > 0;
       const library = hasCustom ? mergeCustomLibrary(exerciseLib?.library, places) : (exerciseLib?.library || null);
@@ -6303,7 +6441,7 @@
 
       if (library && session) {
         return <WorkoutSession session={session} setSession={setSession} library={library} index={index} byKey={byKey} places={current}
-          onSavePlaces={onSave} allLogs={allLogs} onShowInfo={onShowInfo} onSaveLog={onSaveLog} checkDuplicate={checkDuplicate} loadYesterday={loadYesterday} />;
+          onSavePlaces={onSave} allLogs={allLogs} onShowInfo={onShowInfo} onSaveLog={onSaveLog} checkDuplicate={checkDuplicate} loadYesterday={loadYesterday} onOpenHistory={onOpenHistory} />;
       }
 
       if (!library) {
@@ -6593,7 +6731,7 @@
             <span className="block font-extrabold text-xl">🏋️ 운동 시작</span>
             <span className="block text-sm text-green-50 mt-1">종목을 고르면 지난번 무게가 미리 채워져요. 세트마다 ✓만 누르세요.</span>
           </button>
-          <p className="text-xs text-gray-500 px-1 leading-relaxed">오늘 할 운동 추천은 다음 시험판에서 들어와요. 지금은 직접 고르거나 '최근 운동 그대로'를 쓰세요.</p>
+          <WorkoutHistoryButton logs={allLogs} index={index} onOpen={onOpenHistory} />
           {!setupDone && !current.company.length && !current.apartment.length && (
             <button type="button" onClick={startSetup} className="w-full bg-green-600 text-white rounded-3xl p-5 text-left shadow-sm active:scale-[0.98] transition" data-workout-setup-start>
               <span className="block font-bold text-lg">처음 설정 시작 (1~2분)</span>
@@ -6868,6 +7006,7 @@
       }, []);
       const [lightboxImage, setLightboxImage] = useState(null); // ★ 타임라인 사진을 탭해서 원본 크기로 볼 때 사용
       const [exerciseLib, setExerciseLib] = useState(null); // ★ v0.5.1 종목 사전 { library, index }
+      const [workoutHistoryPart, setWorkoutHistoryPart] = useState(null); // ★ v0.9.10 지난 운동 기록 창(null 닫힘, '' 전체, 부위 key)
       const [exerciseInfo, setExerciseInfo] = useState(null); // ★ v0.5.1 설명 창에 띄운 종목
       // ★ v0.5.4 진행 중인 운동. 폰에 저장해 새로고침·앱 종료 뒤에도 이어간다(사람마다 따로).
       const [workoutSession, setWorkoutSession] = useState(null);
@@ -10141,7 +10280,7 @@
             {activeTab === 'workout' && (
               <WorkoutTab exerciseLib={exerciseLib} places={profile?.workoutPlaces} onSave={saveWorkoutPlaces}
                 loadRecords={loadWorkoutRecords} onShowInfo={setExerciseInfo}
-                session={workoutSession} setSession={setWorkoutSession} onSaveLog={saveWorkoutSessionLog} checkDuplicate={countWorkoutLogsOn} loadYesterday={loadYesterdayFlags} />
+                session={workoutSession} setSession={setWorkoutSession} onSaveLog={saveWorkoutSessionLog} checkDuplicate={countWorkoutLogsOn} loadYesterday={loadYesterdayFlags} onOpenHistory={setWorkoutHistoryPart} />
             )}
             {/* ★ v0.9.1 부위별 운동 균형: 현황에서 운동 탭으로(운동 중에는 숨김) */}
             {activeTab === 'workout' && !workoutSession && (
@@ -10170,7 +10309,7 @@
                             const maxDays = Math.max(1, ...exerciseBalance.summary.map(p => p.days));
                             return exerciseBalance.summary.map(p => (
                               <div key={`part-${p.key}`}>
-                                <div className="flex items-center gap-2 text-xs font-bold">
+                                <button type="button" onClick={() => setWorkoutHistoryPart(p.key === 'arm' ? 'biceps' : p.key)} aria-label={`${p.label} 지난 기록 보기`} data-balance-history={p.key} className="w-full flex items-center gap-2 text-xs font-bold text-left py-1 -my-1">
                                   <span className="w-9 shrink-0 text-gray-700">{p.label}</span>
                                   <div className="flex-1 min-w-0 h-2.5 bg-gray-100 rounded-full overflow-hidden">
                                     <div className={`h-full rounded-full ${p.days ? 'bg-indigo-500' : ''}`} style={{ width: `${(p.days / maxDays) * 100}%` }}></div>
@@ -10179,7 +10318,8 @@
                                   <span className={`w-16 shrink-0 text-right text-[11px] ${p.recent ? 'text-amber-600' : 'text-gray-400'}`}>
                                     {p.recent ? '회복 중' : p.daysAgo === null ? '기록 없음' : `${p.daysAgo}일 전`}
                                   </span>
-                                </div>
+                                  <span className="shrink-0 text-gray-400" aria-hidden="true">›</span>
+                                </button>
                                 {p.sessions > 0 && (
                                   <p className="pl-11 mt-1 text-[11px] text-gray-400 leading-relaxed">
                                     전체: {p.subs.map(s => `${s.label} ${s.count}`).join(' · ')}
@@ -10706,6 +10846,8 @@
             </div>
           )}
 
+          {workoutHistoryPart !== null && <WorkoutHistorySheet initialPart={workoutHistoryPart} loadRecords={loadWorkoutRecords} exerciseLib={exerciseLib} places={profile?.workoutPlaces}
+            onShowInfo={setExerciseInfo} onClose={() => setWorkoutHistoryPart(null)} />}
           {exerciseInfo && <ExerciseInfoSheet entry={exerciseInfo} library={exerciseLib?.library} index={exerciseLib?.index} loadRecords={loadWorkoutRecords} onClose={() => setExerciseInfo(null)} />}
 
           {foodPhoto && (() => {
